@@ -15,6 +15,7 @@ import sqlite3
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlencode
@@ -77,6 +78,8 @@ class Settings:
         self.ntfy_token = _env("NTFY_TOKEN")
         self.app_name = _env("APP_NAME", "Plex Access")
         self.reconcile_minutes = int(_env("RECONCILE_MINUTES", "60"))
+        # Requests per minute per visitor IP (sign-in) and per user (actions); 0 = off
+        self.rate_limit = int(_env("RATE_LIMIT_PER_MINUTE", "20"))
         # Owner token used to read the sharing list; captured at owner sign-in if not set
         self.plex_owner_token = _env("PLEX_TOKEN")
         self.revoke_unshared = _env("REVOKE_UNSHARED", "true").lower() in ("1", "true", "yes", "on")
@@ -545,7 +548,7 @@ class PlexAuth:
         r.raise_for_status()
         for res in r.json():
             if res.get("clientIdentifier") == server_id and "server" in (res.get("provides") or ""):
-                return True, bool(res.get("owned"))
+                return True, res.get("owned") is True
         return False, False
 
     async def shared_user_ids(self, owner_token: str, server_id: str) -> set[int]:
@@ -601,8 +604,22 @@ async def ntfy(title: str, msg: str, priority: str = "default", tags: str = "") 
 # --------------------------------------------------------------------------
 # Web app
 # --------------------------------------------------------------------------
+PLACEHOLDER_SECRETS = {"change_me", "changeme", "change-me", "secret", "password", "session_secret"}
+
+
+def check_session_secret(value: str) -> str | None:
+    """Error message if SESSION_SECRET can't be used safely, else None."""
+    if value.strip().lower() in PLACEHOLDER_SECRETS:
+        return "SESSION_SECRET is still a placeholder. Generate one with: openssl rand -hex 32"
+    if len(value) < 32:
+        return "SESSION_SECRET is too short (32 characters minimum). Generate one with: openssl rand -hex 32"
+    return None
+
+
 def _session_secret() -> str:
     if s := _env("SESSION_SECRET"):
+        if err := check_session_secret(s):
+            raise RuntimeError(err)  # a guessable secret would let anyone forge an admin session
         return s
     log.warning("SESSION_SECRET is not set: using a random one, users will be signed out at every restart. "
                 "Generate one with: openssl rand -hex 32")
@@ -679,6 +696,11 @@ app.add_middleware(
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     resp = await call_next(request)
+    # Pages carry form tokens and IP addresses: never store them in a cache
+    if "cache-control" not in resp.headers:
+        resp.headers["Cache-Control"] = "no-store"
+    if settings.public_url.startswith("https://"):
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
@@ -708,7 +730,45 @@ def _trusted(addr: str) -> bool:
         ip = ipaddress.ip_address(addr)
     except ValueError:
         return False
+    if ip.version == 6 and ip.ipv4_mapped:  # ::ffff:192.168.1.10 is 192.168.1.10
+        ip = ip.ipv4_mapped
     return any(ip in n for n in settings.trusted_proxies)
+
+
+class RateLimiter:
+    """Sliding window: at most `limit` hits per key per `window` seconds (0 = off)."""
+
+    def __init__(self, limit: int, window: float = 60.0) -> None:
+        self.limit = limit
+        self.window = window
+        self.hits: dict[str, deque] = {}
+        self._last_cleanup = time.monotonic()
+
+    def allow(self, key: str) -> bool:
+        if self.limit <= 0:
+            return True
+        now = time.monotonic()
+        q = self.hits.setdefault(key, deque())
+        while q and now - q[0] > self.window:
+            q.popleft()
+        if len(q) >= self.limit:
+            return False
+        q.append(now)
+        if now - self._last_cleanup > self.window:  # forget idle keys
+            self.hits = {k: v for k, v in self.hits.items() if v and now - v[-1] <= self.window}
+            self._last_cleanup = now
+        return True
+
+
+LIMITER = RateLimiter(settings.rate_limit)
+
+
+def rate_limit(request: Request, bucket: str, key: str | None = None) -> None:
+    """Per visitor IP (default) or per given key, e.g. a user id."""
+    if key is None:
+        key = get_client_ip(request)[0] or (request.client.host if request.client else "?")
+    if not LIMITER.allow(f"{bucket}:{key}"):
+        raise HTTPException(429, "Too many requests, please wait a minute and try again.")
 
 
 def get_client_ip(request: Request) -> tuple[str | None, str | None]:
@@ -742,7 +802,7 @@ def get_client_ip(request: Request) -> tuple[str | None, str | None]:
         return None, "Could not determine your IP address."
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    if not ip.is_global:
+    if not ip.is_global or ip.is_multicast:  # Python counts multicast as "global"
         return str(ip), ("This is a private or local address, not a public internet IP. "
                          f"Open this page through {settings.public_url} from the network you want to authorize.")
     if ip.version == 6 and not settings.allow_ipv6:
@@ -763,11 +823,23 @@ def render(request: Request, name: str, **ctx):
     return templates.TemplateResponse(request, name, ctx)
 
 
+def csrf_ok(request: Request, token: str | None) -> bool:
+    """The form token must match the session's, and both must exist: an empty token
+    must never match a session that has none."""
+    expected = request.session.get("csrf")
+    return bool(expected) and bool(token) and secrets.compare_digest(token, expected)
+
+
+def is_admin(info: dict, owner: bool) -> bool:
+    # Match ADMIN_USERS on the unique username, never on the display title
+    return owner or (info.get("username") or "").lower() in settings.admins
+
+
 def require_user(request: Request, csrf: str | None = None, admin: bool = False) -> dict:
     user = request.session.get("user")
     if not user:
         raise HTTPException(401, "Please sign in again.")
-    if csrf is not None and not secrets.compare_digest(csrf, request.session.get("csrf", "")):
+    if csrf is not None and not csrf_ok(request, csrf):
         raise HTTPException(403, "Invalid form token, reload the page and try again.")
     if admin and not user.get("admin"):
         raise HTTPException(403, "Admins only.")
@@ -804,6 +876,7 @@ async def index(request: Request):
 
 @app.get("/login")
 async def login(request: Request):
+    rate_limit(request, "signin")
     try:
         pin_id, code = await S["plex"].create_pin()
     except httpx.HTTPError as e:
@@ -818,8 +891,9 @@ async def login(request: Request):
 async def login_pin(request: Request, pin_id: int = Form(...), csrf: str = Form("")):
     """Second step of the browser sign-in: the browser created the PIN on plex.tv
     (so plex.tv sees the user's IP, not ours) and hands us its id."""
-    if not secrets.compare_digest(csrf, request.session.get("csrf", "")):
+    if not csrf_ok(request, csrf):
         raise HTTPException(403, "Invalid form token, reload the page and try again.")
+    rate_limit(request, "signin")
     plex: PlexAuth = S["plex"]
     try:
         code = await plex.pin_code(pin_id)  # also proves the PIN was made for our client id
@@ -837,6 +911,7 @@ async def callback(request: Request):
     pin_id = request.session.pop("pin_id", None)
     if not pin_id:
         return back()
+    rate_limit(request, "signin")
     plex: PlexAuth = S["plex"]
     try:
         token = None
@@ -866,7 +941,7 @@ async def callback(request: Request):
         "id": str(info.get("uuid") or info.get("id")),
         "plex_id": int(info["id"]) if info.get("id") is not None else None,
         "name": name,
-        "admin": owner or name.lower() in settings.admins,
+        "admin": is_admin(info, owner),
     }
     request.session["csrf"] = secrets.token_urlsafe(24)
     log.info("Signed in: %s%s", name, " (admin)" if request.session["user"]["admin"] else "")
@@ -884,7 +959,9 @@ async def _safe_reconcile() -> None:
 
 
 @app.post("/logout")
-async def logout(request: Request):
+async def logout(request: Request, csrf: str = Form("")):
+    if request.session.get("user") and not csrf_ok(request, csrf):
+        raise HTTPException(403, "Invalid form token, reload the page and try again.")
     request.session.clear()
     return back()
 
@@ -892,6 +969,7 @@ async def logout(request: Request):
 @app.post("/register")
 async def register(request: Request, csrf: str = Form("")):
     user = require_user(request, csrf)
+    rate_limit(request, "action", user["id"])
     ip, err = get_client_ip(request)
     if err or not ip:
         flash(request, "error", err or "Could not determine your IP address.")
@@ -916,6 +994,7 @@ async def register(request: Request, csrf: str = Form("")):
 @app.post("/remove")
 async def remove(request: Request, ip: str = Form(...), csrf: str = Form("")):
     user = require_user(request, csrf)
+    rate_limit(request, "action", user["id"])
     try:
         ok = await S["mgr"].remove(user["id"], ip)
     except PangolinError as e:
@@ -938,6 +1017,7 @@ async def admin(request: Request):
 async def admin_remove(request: Request, user_id: str = Form(...), ip: str = Form(...),
                        csrf: str = Form("")):
     user = require_user(request, csrf, admin=True)
+    rate_limit(request, "action", user["id"])
     try:
         ok = await S["mgr"].remove(user_id, ip, by=user["name"])
     except PangolinError as e:
@@ -949,7 +1029,8 @@ async def admin_remove(request: Request, user_id: str = Form(...), ip: str = For
 
 @app.post("/admin/reconcile")
 async def admin_reconcile(request: Request, csrf: str = Form("")):
-    require_user(request, csrf, admin=True)
+    user = require_user(request, csrf, admin=True)
+    rate_limit(request, "action", user["id"])
     try:
         await S["mgr"].reconcile()
         flash(request, "ok", "Pangolin rules re-synced and configuration re-checked.")

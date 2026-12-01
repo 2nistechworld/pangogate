@@ -256,7 +256,7 @@ All settings are environment variables, set in `docker-compose.yml`
 | `PUBLIC_URL` | *required* | Public URL of the page, e.g. `https://access.example.com` |
 | `PANGOLIN_API_URL` | *required* | Integration API base URL, ending in `/v1` |
 | `PANGOLIN_API_KEY` | *required* | Pangolin API key |
-| `SESSION_SECRET` | random | Signs session cookies (`openssl rand -hex 32`); if unset, users are signed out at each restart |
+| `SESSION_SECRET` | random | Signs session cookies (`openssl rand -hex 32`, 32 characters minimum: the app refuses to start with a placeholder like `CHANGE_ME`); if unset, users are signed out at each restart |
 | `PANGOLIN_RESOURCE_ID` | *required* | ID of the Plex resource in Pangolin |
 | `PLEX_URL` | | Local Plex URL, used to read the server ID |
 | `PLEX_SERVER_ID` | | Plex `machineIdentifier`, instead of `PLEX_URL` |
@@ -268,7 +268,8 @@ All settings are environment variables, set in `docker-compose.yml`
 | `REVOKE_UNSHARED` | `true` | Remove IPs of users no longer shared with |
 | `PLEX_TOKEN` | | Plex token of the server owner, needed for automatic removal |
 | `ADMIN_USERS` | | Extra admins, Plex usernames, comma separated |
-| `NTFY_URL` / `NTFY_TOPIC` / `NTFY_TOKEN` | `https://ntfy.sh` / *off* / | Notifications |
+| `RATE_LIMIT_PER_MINUTE` | `20` | Requests per minute per visitor IP (sign-in) and per signed-in user (actions); `0` = off |
+| `NTFY_URL` / `NTFY_TOPIC` / `NTFY_TOKEN` | `https://ntfy.sh` / *off* / | Notifications. On public ntfy.sh, anyone who knows the topic can read it: use a random one (`openssl rand -hex 16`) and/or a token |
 | `RECONCILE_MINUTES` | `60` | Sync interval with Pangolin and Plex |
 | `APP_NAME` | `Plex Access` | Page title and Plex device name |
 | `TZ` | `UTC` | Time zone for displayed dates |
@@ -321,9 +322,18 @@ IPv4 by itself: when they connect over IPv6, their IPv4 never reaches it.
 - Secrets (`PANGOLIN_API_KEY`, `PLEX_TOKEN`, `SESSION_SECRET`, `NTFY_TOKEN`) only come from
   environment variables: keep `docker-compose.yml` private (`chmod 600`) and never commit it.
   The container runs as a non-root user by default (uid `10001`, or the one you set with `user:`).
+  The example compose file also makes it read-only, drops all Linux capabilities and blocks
+  privilege escalation.
+- Notifications contain Plex usernames and IP addresses. On public `ntfy.sh` a topic is readable
+  by anyone who knows its name, so use a long random topic (`openssl rand -hex 16`), an access
+  token, or your own ntfy server.
 - Sessions are signed cookies (`HttpOnly`, `Secure`, `SameSite=Lax`, 1 hour), forms carry a
   CSRF token, and the page sends a strict Content-Security-Policy: the only script allowed is
   the app's own `/static/login.js`, which may only talk to the app and `https://plex.tv`.
+  Pages are sent with `Cache-Control: no-store`, plus HSTS when `PUBLIC_URL` uses `https://`.
+- Sign-in and actions are rate limited (`RATE_LIMIT_PER_MINUTE`), so the page can't be used to
+  flood plex.tv or Pangolin. Admin rights come from server ownership or a Plex *username* listed
+  in `ADMIN_USERS`, never from a display name.
 
 ## Development
 

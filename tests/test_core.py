@@ -359,6 +359,23 @@ def test_ipv6_refused_when_disabled(cloudflare, monkeypatch):
     assert main.get_client_ip(req("172.20.0.2", {"X-Forwarded-For": "82.1.2.3"})) == ("82.1.2.3", None)
 
 
+def test_multicast_is_refused(cloudflare):
+    for bad in ("224.0.0.1", "239.1.2.3", "ff02::1"):
+        assert main.get_client_ip(req("172.20.0.2", {"X-Forwarded-For": bad}))[1]
+
+
+def test_ipv4_mapped_proxy_address_is_trusted(cloudflare):
+    # A dual-stack listener reports IPv4 peers as ::ffff:a.b.c.d
+    assert main.get_client_ip(req("::ffff:172.20.0.2", {"X-Forwarded-For": "82.1.2.3"})) == ("82.1.2.3", None)
+
+
+def test_session_secret_validation():
+    assert main.check_session_secret("CHANGE_ME")
+    assert main.check_session_secret("changeme")
+    assert main.check_session_secret("short-secret")
+    assert main.check_session_secret("0" * 64) is None
+
+
 def test_real_ip_header_ignored_from_untrusted_peer(cloudflare, monkeypatch):
     monkeypatch.setattr(main.settings, "real_ip_header", "CF-Connecting-IP")
     ip, err = main.get_client_ip(req("192.168.5.5", {"CF-Connecting-IP": "1.2.3.4"}))

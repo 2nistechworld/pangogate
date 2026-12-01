@@ -12,6 +12,15 @@ services:
     # so ./data must belong to it: chown -R 1000:1000 ./data
     # Default without this line: 10001:10001. "0:0" runs as root (not recommended).
     # user: "1000:1000"
+    # Hardening: read-only filesystem (only ./data is writable), no Linux
+    # capabilities, no privilege escalation
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       # --- required -------------------------------------------------------
       # Public URL of this page (a Pangolin resource pointing to this container)
@@ -39,6 +48,7 @@ services:
       # --- secrets --------------------------------------------------------
       PANGOLIN_API_KEY: "CHANGE_ME"
       # Signs the session cookies. Generate with: openssl rand -hex 32
+      # (required: the app refuses to start with "CHANGE_ME" or under 32 characters)
       SESSION_SECRET: "CHANGE_ME"
       # Plex token of the server OWNER, used to read who your server is shared
       # with (automatic removal). See README → "Plex token".
@@ -54,7 +64,10 @@ services:
       REVOKE_UNSHARED: "true"
       # Extra admins (Plex usernames, comma separated); the owner is always admin
       ADMIN_USERS: ""
-      # ntfy notifications (empty topic = off)
+      # Requests per minute per visitor IP (sign-in) and per user (actions); 0 = off
+      RATE_LIMIT_PER_MINUTE: "20"
+      # ntfy notifications (empty topic = off). Messages contain usernames and
+      # IPs: on public ntfy.sh use a random topic (openssl rand -hex 16) and/or a token
       NTFY_URL: "https://ntfy.sh"
       NTFY_TOPIC: ""
       NTFY_TOKEN: ""

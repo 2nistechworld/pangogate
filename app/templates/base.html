@@ -52,6 +52,7 @@
     <h1>{{ app_name }}</h1>
     {% if user %}
     <form class="inline" method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
       <span class="muted">{{ user.name }}</span>
       <button class="btn small ghost" type="submit">Sign out</button>
     </form>
