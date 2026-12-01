@@ -1,0 +1,28 @@
+FROM python:3.13-slim
+
+LABEL org.opencontainers.image.title="plex_access" \
+      org.opencontainers.image.description="Let your Plex users whitelist their IP on a Pangolin resource" \
+      org.opencontainers.image.source="https://github.com/2nistechworld/plex_access" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data TZ=UTC
+WORKDIR /srv
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+ && useradd --system --uid 10001 --home /srv app \
+ && mkdir -p /data && chown app /data
+
+COPY app ./app
+USER app
+EXPOSE 8080
+VOLUME /data
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"
+
+# One worker on purpose: rule changes are serialized with an in-process lock
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-server-header"]

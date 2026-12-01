@@ -1,0 +1,13 @@
+# Secrets and runtime data - never commit
+.env
+data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Your real compose file contains secrets
+docker-compose.yml

@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block content %}
+{% if not user %}
+<div class="card">
+  <h2>Access to Plex</h2>
+  <p>Sign in with your Plex account to allow Plex to work from the network you are connected to right now.</p>
+  <p><a class="btn" id="plex-login" href="/login" data-client-id="{{ plex_client_id }}"
+        data-product="{{ app_name }}" data-csrf="{{ csrf }}">Sign in with Plex</a></p>
+  {% if ip %}<p class="muted">Your current IP: <code>{{ ip }}</code></p>{% endif %}
+</div>
+<script src="/static/login.js" defer></script>
+{% else %}
+<div class="card">
+  <p class="muted">Your current IP address</p>
+  <p class="ip">{{ ip or "unknown" }}</p>
+  {% if ip_error %}
+    <div class="note error">{{ ip_error }}</div>
+  {% elif current %}
+    <div class="note ok">✓ This connection is authorized for Plex.</div>
+  {% else %}
+    <form method="post" action="/register">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn" type="submit">Authorize this connection</button>
+    </form>
+    {% if replaces %}
+      <p class="muted" style="margin-top:10px">You already have {{ max_ips }} authorized IPs: this will replace the oldest one (<code>{{ replaces }}</code>).</p>
+    {% endif %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Your authorized IPs ({{ entries|length }}/{{ max_ips }})</h2>
+  {% if entries %}
+  <div class="scroll"><table>
+    <tr><th>IP</th><th>Last used</th><th></th></tr>
+    {% for e in entries %}
+    <tr>
+      <td><code>{{ e.ip }}</code>{% if e.ip == ip %} <span class="muted">(this one)</span>{% endif %}</td>
+      <td class="muted">{{ e.last_seen|dt }}</td>
+      <td style="text-align:right">
+        <form class="inline" method="post" action="/remove">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="ip" value="{{ e.ip }}">
+          <button class="btn small ghost" type="submit">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}
+  <p class="muted">None yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Good to know</h2>
+  <ul class="muted">
+    <li>Open this page <strong>on the same network</strong> as the device you watch Plex on (e.g. your home Wi-Fi), not on mobile data.</li>
+    <li>If Plex stops working one day, your internet provider probably changed your IP: just come back here and authorize again.</li>
+    <li>You can have up to {{ max_ips }} IPs; adding another one replaces the one you used least recently.</li>
+  </ul>
+  {% if user.admin %}<p style="margin-top:12px"><a href="/admin">Admin →</a></p>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

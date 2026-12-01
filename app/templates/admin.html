@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block width %}820px{% endblock %}
+{% block content %}
+<p><a href="/">← Back</a></p>
+
+<div class="card">
+  <div class="row" style="margin-bottom:12px">
+    <h2 style="margin:0">Pangolin configuration</h2>
+    <form class="inline" method="post" action="/admin/reconcile">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn small ghost" type="submit">Re-sync &amp; re-check</button>
+    </form>
+  </div>
+  {% for w in warnings %}
+    <div class="note warn">{{ w }}</div>
+  {% else %}
+    <div class="note ok">✓ No issues found. Whitelist rules use priorities {{ prio[0] }}–{{ prio[1] }}.</div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2>Authorized IPs ({{ entries|length }})</h2>
+  {% if entries %}
+  <div class="scroll"><table>
+    <tr><th>User</th><th>IP</th><th>Added</th><th>Last used</th><th>Rule</th><th></th></tr>
+    {% for e in entries %}
+    <tr>
+      <td>{{ e.username }}</td>
+      <td><code>{{ e.ip }}</code></td>
+      <td class="muted">{{ e.created_at|dt }}</td>
+      <td class="muted">{{ e.last_seen|dt }}</td>
+      <td class="muted">{{ e.rule_id or "manual" }}</td>
+      <td style="text-align:right">
+        <form class="inline" method="post" action="/admin/remove">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="user_id" value="{{ e.user_id }}">
+          <input type="hidden" name="ip" value="{{ e.ip }}">
+          <button class="btn small ghost" type="submit">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}
+  <p class="muted">Nobody has authorized an IP yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

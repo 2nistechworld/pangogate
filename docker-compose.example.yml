@@ -1,0 +1,57 @@
+# Copy to docker-compose.yml, fill in the values, then: docker compose up -d
+# docker-compose.yml holds your secrets: keep it private (chmod 600).
+name: plex-access
+services:
+  plex-access:
+    image: ghcr.io/2nistechworld/plex_access:latest
+    # Or build from source: comment the line above and uncomment the next one
+    # build: .
+    container_name: plex-access
+    restart: unless-stopped
+    environment:
+      # --- required -------------------------------------------------------
+      # Public URL of this page (a Pangolin resource pointing to this container)
+      PUBLIC_URL: "https://access.example.com"
+      # Pangolin Integration API, ending in /v1
+      #   remote:            https://api.example.com/v1
+      #   same Docker host:  http://pangolin:3003/v1
+      PANGOLIN_API_URL: "https://api.example.com/v1"
+      # ID of your Plex resource in Pangolin (GET /v1/org/<orgId>/resources)
+      PANGOLIN_RESOURCE_ID: "0"
+      # Your Plex server on the local network (to read its server ID),
+      # or set PLEX_SERVER_ID to its machineIdentifier instead
+      PLEX_URL: "http://192.168.1.10:32400"
+      # PLEX_SERVER_ID: ""
+      # Address the app sees for requests coming through Pangolin
+      # (usually the LAN IP of the host running Newt). Only it may set X-Real-IP.
+      TRUSTED_PROXIES: "192.168.1.10/32"
+
+      # --- secrets --------------------------------------------------------
+      PANGOLIN_API_KEY: "CHANGE_ME"
+      # Signs the session cookies. Generate with: openssl rand -hex 32
+      SESSION_SECRET: "CHANGE_ME"
+      # Plex token of the server OWNER, used to read who your server is shared
+      # with (automatic removal). See README → "Plex token".
+      PLEX_TOKEN: ""
+
+      # --- options --------------------------------------------------------
+      MAX_IPS_PER_USER: "3"
+      # Whitelist rule priorities. Your DROP 0.0.0.0/0 and ::/0 rules must use
+      # a HIGHER number (e.g. 1000 and 1001)
+      RULE_PRIORITY_MIN: "100"
+      RULE_PRIORITY_MAX: "899"
+      # Remove the IPs of users you stop sharing Plex with (needs PLEX_TOKEN)
+      REVOKE_UNSHARED: "true"
+      # Extra admins (Plex usernames, comma separated); the owner is always admin
+      ADMIN_USERS: ""
+      # ntfy notifications (empty topic = off)
+      NTFY_URL: "https://ntfy.sh"
+      NTFY_TOPIC: ""
+      NTFY_TOKEN: ""
+      RECONCILE_MINUTES: "60"
+      APP_NAME: "Plex Access"
+      TZ: "UTC"
+    volumes:
+      - ./data:/data        # SQLite database (no secrets)
+    ports:
+      - "8080:8080"

@@ -1,0 +1,236 @@
+# plex_access
+
+Let your Plex users open your Plex server through [Pangolin](https://github.com/fosrl/pangolin)
+**only from IP addresses they have authorized themselves**, by signing in with their Plex account.
+
+Plex apps on TVs, consoles and streaming sticks can't go through Pangolin's login page.
+The usual workaround is to leave the Plex resource open, or allow whole countries.
+This app gives you a whitelist instead:
+
+1. A user opens a small web page and **signs in with Plex**.
+2. The app checks with plex.tv that this account **has access to your Plex server**.
+3. The user clicks **Authorize this connection**: the app adds an `ACCEPT / IP` rule for
+   their public IP on your Plex resource in Pangolin, through the Pangolin Integration API.
+4. Everyone else is blocked by your `DROP` rules.
+
+> Not affiliated with Plex Inc. or Fossorial (Pangolin).
+
+## Features
+
+- Sign in with Plex (official PIN flow). Passwords are never seen by the app, and the sign-in
+  code is created by the visitor's browser, so plex.tv never shows them your server's IP
+  (falls back to a server-side code when JavaScript is off).
+- Only accounts your server is shared with (friends and Plex Home members) can use it.
+- Up to `MAX_IPS_PER_USER` IPs per user (default 3); a new one replaces the least recently used.
+- **Automatic removal**: stop sharing Plex with someone and their IPs are removed at the next sync.
+- Users on the same IP share one rule; rules you created by hand are never touched.
+- Admin page for the server owner: all IPs, remove buttons, and a check of your Pangolin rules
+  (rules in the wrong order, missing IPv6 block, country rules still open…).
+- Re-syncs with Pangolin every hour. Deleting one of its rules in Pangolin removes that IP from the app too.
+- Optional [ntfy](https://ntfy.sh) notifications for every change.
+- Small: one Python container, SQLite, no JavaScript.
+
+## Requirements
+
+- Pangolin with the **Integration API** enabled, and Plex exposed as a Pangolin HTTP resource.
+- Docker on a machine that can reach both the Pangolin Integration API and your Plex server
+  (usually your home server, next to Plex and Newt).
+
+## Setup
+
+### 1. Enable the Pangolin Integration API
+
+In Pangolin's `config/config.yml`:
+
+```yaml
+flags:
+  enable_integration_api: true
+```
+
+Restart Pangolin. The API listens on port `3003` inside the Pangolin container.
+
+- **App on the same Docker host as Pangolin**: use `http://pangolin:3003/v1` on the Pangolin
+  network. Nothing needs to be exposed.
+- **App elsewhere (e.g. at home)**: expose the API with Traefik on its own hostname, and
+  restrict it to your home IP. In `config/traefik/dynamic_config.yml`:
+
+  ```yaml
+  http:
+    middlewares:
+      home-only:
+        ipAllowList:
+          sourceRange:
+            - "203.0.113.45/32"   # the public IP the app connects from
+    routers:
+      int-api-router:
+        rule: "Host(`api.example.com`)"
+        service: int-api-service
+        entryPoints: [websecure]
+        middlewares: [home-only]
+        tls:
+          certResolver: letsencrypt
+    services:
+      int-api-service:
+        loadBalancer:
+          servers:
+            - url: "http://pangolin:3003"
+  ```
+
+  Check: `https://api.example.com/v1/docs` loads from home and returns `403` from mobile data.
+
+### 2. Create an API key
+
+Pangolin dashboard → your organization → **API Keys**. Give it only:
+
+- Resource Rule: **List Resource Rules**, **Create Resource Rule**, **Delete Resource Rule**
+- Resource: **Get Resource** (and **List Resources** to find your Plex resource's ID)
+
+Find the ID of your Plex resource:
+
+```bash
+curl -s -H "Authorization: Bearer YOUR_API_KEY" https://api.example.com/v1/org/YOUR_ORG_ID/resources
+```
+
+On the Plex resource, open **Rules** and make sure rules are **enabled**.
+
+### 3. Run the app
+
+All settings, including the API key and tokens, are environment variables in
+`docker-compose.yml`. The app keeps no secrets on disk.
+
+```bash
+mkdir plex-access && cd plex-access
+curl -L -o docker-compose.yml \
+  https://raw.githubusercontent.com/2nistechworld/plex_access/main/docker-compose.example.yml
+chmod 600 docker-compose.yml          # it contains your secrets
+openssl rand -hex 32                  # paste the result into SESSION_SECRET
+nano docker-compose.yml               # see "Configuration" below
+mkdir -p data && sudo chown 10001:10001 data   # the container runs as uid 10001
+docker compose up -d
+docker compose logs -f
+```
+
+The log shows your Plex server ID and any configuration warnings. The SQLite database is
+created in `./data`.
+
+### 4. Publish the page through Pangolin
+
+Create a new **HTTP resource** in Pangolin, e.g. `access.example.com`, pointing to the app
+(`http://<host>:8080`):
+
+- Turn **Pangolin authentication off** for this resource. The page is protected by Plex sign-in.
+- Set `PUBLIC_URL: "https://access.example.com"` in `docker-compose.yml`.
+- Set `TRUSTED_PROXIES` to the address the app sees for requests coming through Pangolin
+  (with Newt, the LAN IP of the Newt host). Only that address is allowed to tell the app the
+  visitor's real IP; check the app log (`docker compose logs`) to find it.
+
+Check: open the page from your phone on mobile data. It must show your **mobile** IP, not a
+private `192.168.x.x` / `10.x.x.x` address.
+
+### 5. Plex token (automatic removal) and admin access
+
+To remove the IPs of people you stop sharing with, the app reads your sharing list with the
+**server owner's Plex token**. Find it as explained in Plex's support article
+[Finding an authentication token / X-Plex-Token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)
+(Plex Web → any movie → ⋯ → *Get Info* → *View XML*: the token is at the end of the URL),
+put it in `PLEX_TOKEN`, then `docker compose up -d`. Without it everything else works, and the
+admin page reminds you that automatic removal is off.
+
+Then sign in to the page with the owner's Plex account: you are admin (see **Admin →**).
+
+### 6. Switch your Plex resource to whitelist-only
+
+Do this **after** your users have authorized their IPs, or they will lose access until they do.
+
+Pangolin → Plex resource → **Rules**:
+
+| Priority | Action | Match | Value | |
+|---|---|---|---|---|
+| 1–99 | *(free)* | | | your own manual rules, e.g. a friend's fixed IP |
+| 100–899 | ACCEPT | IP | *managed by the app* | |
+| 1000 | DROP | CIDR | `0.0.0.0/0` | block every other IPv4 |
+| 1001 | DROP | CIDR | `::/0` | block every other IPv6 |
+
+Remove any `ACCEPT COUNTRY` rules. In the app, **Admin → Re-sync & re-check** should say
+*No issues found*.
+
+**Alternative: keep Pangolin authentication on the Plex resource.** The whitelist rules then
+let authorized IPs *skip* Pangolin's login (which Plex apps can't use), and everyone else gets
+the Pangolin login page instead of being blocked. The `DROP` rules are optional in this mode.
+
+### 7. Plex settings
+
+Plex apps must connect through Pangolin: Plex → Settings → Network →
+**Custom server access URLs** → `https://plex.example.com:443`.
+
+## Configuration
+
+All settings are environment variables, set in `docker-compose.yml`
+(see [`docker-compose.example.yml`](docker-compose.example.yml)).
+
+| Variable | Default | Description |
+|---|---|---|
+| `PUBLIC_URL` | *required* | Public URL of the page, e.g. `https://access.example.com` |
+| `PANGOLIN_API_URL` | *required* | Integration API base URL, ending in `/v1` |
+| `PANGOLIN_API_KEY` | *required* | Pangolin API key |
+| `SESSION_SECRET` | random | Signs session cookies (`openssl rand -hex 32`); if unset, users are signed out at each restart |
+| `PANGOLIN_RESOURCE_ID` | *required* | ID of the Plex resource in Pangolin |
+| `PLEX_URL` | | Local Plex URL, used to read the server ID |
+| `PLEX_SERVER_ID` | | Plex `machineIdentifier`, instead of `PLEX_URL` |
+| `TRUSTED_PROXIES` | private ranges | Addresses allowed to set `X-Real-IP` / `X-Forwarded-For` |
+| `MAX_IPS_PER_USER` | `3` | IPs per user |
+| `RULE_PRIORITY_MIN` / `MAX` | `100` / `899` | Priority range of the whitelist rules |
+| `REVOKE_UNSHARED` | `true` | Remove IPs of users no longer shared with |
+| `PLEX_TOKEN` | | Plex token of the server owner, needed for automatic removal |
+| `ADMIN_USERS` | | Extra admins, Plex usernames, comma separated |
+| `NTFY_URL` / `NTFY_TOPIC` / `NTFY_TOKEN` | `https://ntfy.sh` / *off* / | Notifications |
+| `RECONCILE_MINUTES` | `60` | Sync interval with Pangolin and Plex |
+| `APP_NAME` | `Plex Access` | Page title and Plex device name |
+| `TZ` | `UTC` | Time zone for displayed dates |
+
+The SQLite database in `/data` holds who authorized which IP and the matching Pangolin rule
+IDs, no secrets. Back it up with the rest of your Docker volumes.
+
+## Good to know
+
+- **Users must open the page from the network they watch on** (e.g. their home Wi-Fi). Opened
+  on mobile data, it would authorize the carrier's IP, which is often shared with many other
+  customers (CGNAT).
+- **Dynamic IPs**: when a user's provider changes their IP, Plex stops working for them until
+  they visit the page again. It takes a few seconds.
+- **IPv4 vs IPv6**: the IP the page sees must be the one the Plex app uses. If your Pangolin
+  server has IPv6, a phone may reach the page over IPv6 while the TV uses IPv4. Publishing the
+  page with an IPv4-only (`A`) DNS record avoids this.
+- **Revocation** runs at each sync (every `RECONCILE_MINUTES`). If plex.tv can't be reached,
+  nobody is removed.
+- Plex's own login still protects your media: the whitelist only decides who can reach it.
+
+## Security
+
+- Keep `PANGOLIN_API_KEY` limited to the permissions above, and the Integration API restricted
+  to the app's IP.
+- Secrets (`PANGOLIN_API_KEY`, `PLEX_TOKEN`, `SESSION_SECRET`, `NTFY_TOKEN`) only come from
+  environment variables: keep `docker-compose.yml` private (`chmod 600`) and never commit it.
+  The container runs as a non-root user.
+- Sessions are signed cookies (`HttpOnly`, `Secure`, `SameSite=Lax`, 1 hour), forms carry a
+  CSRF token, and the page sends a strict Content-Security-Policy: the only script allowed is
+  the app's own `/static/login.js`, which may only talk to the app and `https://plex.tv`.
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -q                                # offline tests, no network needed
+
+# against a real Pangolin (creates and deletes 192.0.2.x test rules only)
+PANGOLIN_API_URL=... PANGOLIN_API_KEY=... PANGOLIN_RESOURCE_ID=... python -I tests/live_check.py
+```
+
+Pushing a tag `vX.Y.Z` builds and publishes the image `ghcr.io/2nistechworld/plex_access`
+(`linux/amd64` and `linux/arm64`) with the tags `X.Y.Z`, `X.Y` and `latest`. Every push to
+`main` publishes `edge`.
+
+## License
+
+[MIT](LICENSE)

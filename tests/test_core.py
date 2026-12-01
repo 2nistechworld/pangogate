@@ -1,0 +1,310 @@
+"""Offline tests: a fake Pangolin API and fake plex.tv answers, no network."""
+import asyncio
+import ipaddress
+import tempfile
+from pathlib import Path
+
+import httpx
+import pytest
+from starlette.requests import Request
+
+from app import main
+from app.main import AccessManager, PangolinError, PlexAuth, SharingUnavailable, Store
+
+SERVER = "0123456789abcdef0123456789abcdef01234567"
+
+
+class FakePangolin:
+    def __init__(self, rules=None, apply_rules=True):
+        self.rules = list(rules or [])
+        self.apply_rules = apply_rules
+        self.next_id = 1000
+        self.fail_create = False
+
+    async def get_resource(self):
+        return {"applyRules": self.apply_rules}
+
+    async def list_rules(self):
+        return [dict(r) for r in self.rules]
+
+    async def create_ip_rule(self, ip, priority):
+        if self.fail_create:
+            raise PangolinError("boom", 500)
+        self.next_id += 1
+        self.rules.append({"ruleId": self.next_id, "action": "ACCEPT", "match": "IP",
+                           "value": ip, "priority": priority, "enabled": True})
+        return self.next_id
+
+    async def delete_rule(self, rule_id):
+        self.rules = [r for r in self.rules if r["ruleId"] != rule_id]
+
+    def ip_rules(self):
+        return {r["value"]: r for r in self.rules if r["match"] == "IP"}
+
+
+GOOD_RULES = [
+    {"ruleId": 1, "action": "DROP", "match": "CIDR", "value": "0.0.0.0/0", "priority": 1000, "enabled": True},
+    {"ruleId": 2, "action": "DROP", "match": "CIDR", "value": "::/0", "priority": 1001, "enabled": True},
+]
+
+
+def make(rules=GOOD_RULES, max_ips=3, allowed=None):
+    pg = FakePangolin(rules)
+    store = Store(Path(tempfile.mkdtemp()) / "t.db")
+    sent = []
+
+    async def notify(title, msg, **kw):
+        sent.append(msg)
+
+    mgr = AccessManager(store, pg, max_ips, 100, 899, notify=notify, allowed_users=allowed)
+    return mgr, pg, store, sent
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------- whitelist
+
+def test_register_creates_unique_rules_in_range():
+    mgr, pg, store, sent = make()
+    for i in (1, 2, 3):
+        run(mgr.register("u1", "alice", f"203.0.113.{i}", plex_id=11))
+    rules = pg.ip_rules()
+    assert set(rules) == {"203.0.113.1", "203.0.113.2", "203.0.113.3"}
+    prios = [r["priority"] for r in rules.values()]
+    assert len(set(prios)) == 3 and all(100 <= p <= 899 for p in prios)
+    assert len(sent) == 3
+
+
+def test_register_same_ip_is_noop():
+    mgr, pg, store, _ = make()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    assert run(mgr.register("u1", "alice", "203.0.113.1")) == {"added": False, "removed": []}
+    assert len(pg.ip_rules()) == 1
+
+
+def test_limit_replaces_least_recently_used():
+    mgr, pg, store, _ = make(max_ips=2)
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    store.touch("u1", "alice", "203.0.113.1", 1)           # make .1 the oldest
+    run(mgr.register("u1", "alice", "203.0.113.2"))
+    res = run(mgr.register("u1", "alice", "203.0.113.3"))
+    assert res["removed"] == ["203.0.113.1"]
+    assert set(pg.ip_rules()) == {"203.0.113.2", "203.0.113.3"}
+
+
+def test_shared_ip_keeps_rule_until_last_user_leaves():
+    mgr, pg, store, _ = make()
+    run(mgr.register("u1", "alice", "203.0.113.9"))
+    run(mgr.register("u2", "bob", "203.0.113.9"))
+    assert len(pg.ip_rules()) == 1
+    run(mgr.remove("u1", "203.0.113.9"))
+    assert "203.0.113.9" in pg.ip_rules()
+    run(mgr.remove("u2", "203.0.113.9"))
+    assert pg.ip_rules() == {}
+
+
+def test_remove_other_users_ip_is_refused():
+    mgr, pg, store, _ = make()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    assert run(mgr.remove("u2", "203.0.113.1")) is False
+    assert "203.0.113.1" in pg.ip_rules()
+
+
+def test_failed_create_keeps_existing_ips():
+    mgr, pg, store, _ = make(max_ips=1)
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    pg.fail_create = True
+    with pytest.raises(PangolinError):
+        run(mgr.register("u1", "alice", "203.0.113.2"))
+    assert [e["ip"] for e in store.user_entries("u1")] == ["203.0.113.1"]
+    assert set(pg.ip_rules()) == {"203.0.113.1"}
+
+
+def test_manual_rule_is_not_duplicated_or_deleted():
+    manual = {"ruleId": 5, "action": "ACCEPT", "match": "IP", "value": "203.0.113.7", "priority": 10, "enabled": True}
+    mgr, pg, store, _ = make(rules=GOOD_RULES + [manual])
+    run(mgr.register("u1", "alice", "203.0.113.7"))
+    assert [r["ruleId"] for r in pg.rules if r["value"] == "203.0.113.7"] == [5]
+    run(mgr.remove("u1", "203.0.113.7"))
+    assert any(r["ruleId"] == 5 for r in pg.rules)
+
+
+def test_rule_deleted_in_pangolin_removes_the_ip():
+    mgr, pg, store, sent = make()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    run(mgr.register("u2", "bob", "203.0.113.1"))
+    run(mgr.register("u1", "alice", "203.0.113.2"))
+    run(pg.delete_rule(pg.ip_rules()["203.0.113.1"]["ruleId"]))  # admin deletes it in Pangolin
+    run(mgr.reconcile())
+    assert set(pg.ip_rules()) == {"203.0.113.2"}                  # not recreated
+    assert [e["ip"] for e in store.all_entries()] == ["203.0.113.2"]
+    assert any("deleted in Pangolin" in m and "alice" in m and "bob" in m for m in sent)
+
+
+def test_empty_rule_list_is_treated_as_a_glitch():
+    mgr, pg, store, _ = make()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    real = pg.rules
+    pg.rules = []                     # Pangolin suddenly answers "no rules at all"
+    run(mgr.reconcile())
+    assert len(store.user_entries("u1")) == 1
+    assert any("no rules at all" in w for w in mgr.warnings)
+    pg.rules = real
+
+
+def test_reconcile_removes_orphan_rules():
+    mgr, pg, store, _ = make()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    store.set_rule("198.51.100.1", run(pg.create_ip_rule("198.51.100.1", 150)))  # orphan
+    run(mgr.reconcile())
+    assert set(pg.ip_rules()) == {"203.0.113.1"}
+
+
+# ---------------------------------------------------------------- warnings
+
+def test_config_warnings():
+    bad = [
+        {"ruleId": 1, "action": "ACCEPT", "match": "COUNTRY", "value": "FR", "priority": 1, "enabled": True},
+        {"ruleId": 2, "action": "DROP", "match": "CIDR", "value": "0.0.0.0/0", "priority": 4, "enabled": True},
+    ]
+    mgr, *_ = make(rules=bad)
+    run(mgr.reconcile())
+    text = " | ".join(mgr.warnings)
+    assert "DROP 0.0.0.0/0 has priority 4" in text
+    assert "No DROP ::/0" in text
+    assert "ACCEPT COUNTRY FR" in text
+
+
+def test_disabled_rules_are_reported():
+    off_drop = [dict(GOOD_RULES[0], enabled=False), GOOD_RULES[1]]
+    mgr, pg, store, _ = make(rules=off_drop)
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    pg.rules[-1]["enabled"] = False
+    run(mgr.reconcile())
+    text = " | ".join(mgr.warnings)
+    assert "DROP 0.0.0.0/0 rule is disabled" in text
+    assert "disabled in Pangolin" in text and "203.0.113.1" in text
+    assert len(pg.ip_rules()) == 1  # a disabled own rule is not duplicated
+
+
+def test_no_drop_needed_when_pangolin_auth_is_on():
+    mgr, pg, *_ = make(rules=[])
+    pg.get_resource = lambda: asyncio.sleep(0, {"applyRules": True, "sso": True})
+    run(mgr.reconcile())
+    assert mgr.warnings == []
+
+
+def test_no_warnings_with_good_rules():
+    mgr, *_ = make()
+    run(mgr.reconcile())
+    assert mgr.warnings == []
+
+
+# ---------------------------------------------------------------- revocation
+
+def test_unshared_user_is_revoked():
+    allowed = {11}
+
+    async def allowed_users():
+        return set(allowed)
+
+    mgr, pg, store, sent = make(allowed=allowed_users)
+    run(mgr.register("u1", "alice", "203.0.113.1", plex_id=11))
+    run(mgr.register("u2", "bob", "203.0.113.2", plex_id=22))
+    run(mgr.register("u2", "bob", "203.0.113.1", plex_id=22))  # shares alice's IP
+    run(mgr.reconcile())
+    assert store.user_entries("u2") == []
+    assert set(pg.ip_rules()) == {"203.0.113.1"}  # still needed by alice
+    assert any("bob no longer has access" in m for m in sent)
+
+
+def test_lookup_failure_never_revokes():
+    async def allowed_users():
+        raise httpx.ConnectError("plex.tv down")
+
+    mgr, pg, store, _ = make(allowed=allowed_users)
+    run(mgr.register("u2", "bob", "203.0.113.2", plex_id=22))
+    run(mgr.reconcile())
+    assert len(store.user_entries("u2")) == 1
+    assert any("nobody was removed" in w for w in mgr.warnings)
+
+
+def test_missing_owner_token_is_a_warning():
+    async def allowed_users():
+        raise SharingUnavailable("sign in as owner")
+
+    mgr, *_ = make(allowed=allowed_users)
+    run(mgr.reconcile())
+    assert mgr.warnings == ["sign in as owner"]
+
+
+def test_entries_without_plex_id_are_kept():
+    async def allowed_users():
+        return set()
+
+    mgr, pg, store, _ = make(allowed=allowed_users)
+    run(mgr.register("u1", "alice", "203.0.113.1"))  # created before plex_id existed
+    run(mgr.reconcile())
+    assert len(store.user_entries("u1")) == 1
+    assert any("before automatic removal" in w for w in mgr.warnings)
+
+
+USERS_XML = f"""<?xml version="1.0" encoding="UTF-8"?>
+<MediaContainer friendlyName="myPlex" identifier="com.plexapp.plugins.myplex" size="4">
+  <User id="11" title="alice" username="alice" home="0"><Server machineIdentifier="{SERVER}" name="Home"/></User>
+  <User id="22" title="bob" username="bob" home="0"><Server machineIdentifier="other-server" name="Other"/></User>
+  <User id="33" title="kid" username="" home="1"></User>
+  <User id="44" title="carol" username="carol" home="0"></User>
+</MediaContainer>"""
+
+
+def test_shared_user_ids_parsing():
+    def handler(request):
+        assert request.headers["X-Plex-Token"] == "owner-token"
+        return httpx.Response(200, text=USERS_XML)
+
+    plex = PlexAuth("cid", "Test", transport=httpx.MockTransport(handler))
+    assert run(plex.shared_user_ids("owner-token", SERVER)) == {11, 33}
+
+
+def test_shared_user_ids_invalid_token():
+    plex = PlexAuth("cid", "Test", transport=httpx.MockTransport(lambda r: httpx.Response(401)))
+    with pytest.raises(SharingUnavailable):
+        run(plex.shared_user_ids("bad", SERVER))
+
+
+def test_server_access():
+    resources = [{"clientIdentifier": SERVER, "provides": "server", "owned": False},
+                 {"clientIdentifier": "x", "provides": "client,player"}]
+    plex = PlexAuth("cid", "Test", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=resources)))
+    assert run(plex.server_access("t", SERVER)) == (True, False)
+    assert run(plex.server_access("t", "unknown")) == (False, False)
+
+
+# ---------------------------------------------------------------- client IP
+
+def req(peer, headers=None):
+    hdrs = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+    return Request({"type": "http", "client": (peer, 1234), "headers": hdrs})
+
+
+@pytest.fixture
+def trust_newt(monkeypatch):
+    monkeypatch.setattr(main.settings, "trusted_proxies", [ipaddress.ip_network("192.168.1.10/32")])
+
+
+def test_ip_from_trusted_proxy(trust_newt):
+    assert main.get_client_ip(req("192.168.1.10", {"X-Real-IP": "82.1.2.3"})) == ("82.1.2.3", None)
+    assert main.get_client_ip(req("192.168.1.10", {"X-Forwarded-For": "1.1.1.1, 82.1.2.4"}))[0] == "82.1.2.4"
+
+
+def test_ip_header_ignored_from_untrusted_peer(trust_newt):
+    ip, err = main.get_client_ip(req("192.168.1.50", {"X-Real-IP": "1.2.3.4"}))
+    assert ip == "192.168.1.50" and err  # private address -> refused
+
+
+def test_private_and_cgnat_addresses_are_refused(trust_newt):
+    for bad in ("10.0.0.5", "100.64.1.1", "127.0.0.1", "fd00::1"):
+        assert main.get_client_ip(req("192.168.1.10", {"X-Real-IP": bad}))[1]
