@@ -17,9 +17,10 @@ This app gives you a whitelist instead:
 
 ## Features
 
-- Sign in with Plex (official PIN flow). Passwords are never seen by the app, and the sign-in
-  code is created by the visitor's browser, so plex.tv never shows them your server's IP
-  (falls back to a server-side code when JavaScript is off).
+- **Sign in with Plex** on Plex's own sign-in page (the same one other Plex apps use), then
+  come back to the app. There is no code to type, and passwords are never seen by the app. The
+  sign-in request is started from the visitor's browser, so plex.tv never shows them your
+  server's IP (when JavaScript is off, the server starts it instead).
 - Only accounts your server is shared with (friends and Plex Home members) can use it.
 - Up to `MAX_IPS_PER_USER` IPs per user (default 3); a new one replaces the least recently used.
 - **Automatic removal**: stop sharing Plex with someone and their IPs are removed at the next sync.
