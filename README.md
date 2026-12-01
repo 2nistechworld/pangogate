@@ -15,6 +15,10 @@ This app gives you a whitelist instead:
 
 > Not affiliated with Plex Inc. or Fossorial (Pangolin).
 
+| Before signing in | After signing in with Plex |
+|---|---|
+| ![Landing page: sign in with Plex](docs/screenshots/landing.png) | ![Signed-in page: current IP, authorize button and authorized IPs](docs/screenshots/signed-in.png) |
+
 ## Features
 
 - **Sign in with Plex** on Plex's own sign-in page (the same one other Plex apps use), then
