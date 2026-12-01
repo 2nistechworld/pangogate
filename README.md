@@ -171,6 +171,45 @@ themselves. Without Cloudflare's header, you can instead tell Traefik to trust `
 (`--entrypoints.websecure.forwardedHeaders.trustedIPs=<cloudflared network>`) and leave
 `REAL_IP_HEADER` empty.
 
+#### Example: Traefik with Docker labels
+
+The app joins Traefik's Docker network and gets its route from labels. No `ports:` are needed:
+Traefik reaches the app on that network, so nothing can bypass Traefik.
+
+```yaml
+name: plex-access
+services:
+  plex-access:
+    image: ghcr.io/2nistechworld/plex_access:latest
+    container_name: plex-access
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: "https://access.example.com"
+      TRUSTED_PROXIES: "172.20.0.0/16"        # subnet of the "proxy" network below
+      REAL_IP_HEADER: "CF-Connecting-IP"      # only behind Cloudflare, else ""
+      # ... the other settings from docker-compose.example.yml
+    volumes:
+      - ./data:/data
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.plex-access.rule=Host(`access.example.com`)
+      - traefik.http.routers.plex-access.entrypoints=web-secure
+      - traefik.http.routers.plex-access.tls.certresolver=myresolver
+      - traefik.http.services.plex-access.loadbalancer.server.port=8080
+
+networks:
+  proxy:
+    external: true          # the network your Traefik container is on
+```
+
+- Replace `web-secure` and `myresolver` with the entrypoint and certificate resolver names
+  from **your** Traefik configuration, and `proxy` with the name of Traefik's network.
+- If Traefik isn't set to `exposedByDefault=false`, `traefik.enable=true` is optional but harmless.
+- Get the subnet for `TRUSTED_PROXIES` with
+  `docker network inspect proxy -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
+
 ### 5. Plex token (automatic removal) and admin access
 
 To remove the IPs of people you stop sharing with, the app reads your sharing list with the

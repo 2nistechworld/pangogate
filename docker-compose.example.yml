@@ -65,3 +65,17 @@ services:
       - ./data:/data        # SQLite database (no secrets)
     ports:
       - "8080:8080"
+    # Behind Traefik with Docker labels: remove "ports:" above, uncomment below,
+    # and adapt the names to your Traefik setup (see README → Example: Traefik)
+    # networks:
+    #   - proxy
+    # labels:
+    #   - traefik.enable=true
+    #   - traefik.http.routers.plex-access.rule=Host(`access.example.com`)
+    #   - traefik.http.routers.plex-access.entrypoints=web-secure
+    #   - traefik.http.routers.plex-access.tls.certresolver=myresolver
+    #   - traefik.http.services.plex-access.loadbalancer.server.port=8080
+
+# networks:
+#   proxy:
+#     external: true
