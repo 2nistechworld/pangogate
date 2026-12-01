@@ -65,7 +65,10 @@ class Settings:
             ).split(",")
             if c.strip()
         ]
-        self.admins = {u.strip().lower() for u in _env("ADMIN_USERS").split(",") if u.strip()}
+        # Header holding the visitor's IP, set by the proxy in front (e.g. CF-Connecting-IP
+        # for Cloudflare). Empty: use X-Forwarded-For, then X-Real-IP.
+        self.real_ip_header = _env("REAL_IP_HEADER")
+        self.admins ={u.strip().lower() for u in _env("ADMIN_USERS").split(",") if u.strip()}
         self.data_dir = Path(_env("DATA_DIR", "/data"))
         self.ntfy_url = _env("NTFY_URL", "https://ntfy.sh").rstrip("/")
         self.ntfy_topic = _env("NTFY_TOPIC")
@@ -698,18 +701,39 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["dt"] = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
 
 
+def _trusted(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return any(ip in n for n in settings.trusted_proxies)
+
+
 def get_client_ip(request: Request) -> tuple[str | None, str | None]:
-    """Return (ip, error). Forwarded headers are trusted only from TRUSTED_PROXIES."""
+    """Return (ip, error). Forwarded headers are used only when the request comes
+    from one of TRUSTED_PROXIES. In order:
+      1. REAL_IP_HEADER (e.g. CF-Connecting-IP), if configured;
+      2. X-Forwarded-For read right to left, skipping trusted proxies: the first
+         untrusted address is the visitor (works through several proxies, and an
+         X-Forwarded-For sent by the visitor can't override what proxies appended);
+      3. X-Real-IP.
+    """
     peer = request.client.host if request.client else ""
     cand = peer
-    try:
-        peer_ip = ipaddress.ip_address(peer)
-    except ValueError:
-        peer_ip = None
-    if peer_ip and any(peer_ip in n for n in settings.trusted_proxies):
-        fwd = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[-1]
-        if fwd.strip():
-            cand = fwd.strip()
+    if _trusted(peer):
+        found = None
+        if settings.real_ip_header:
+            found = request.headers.get(settings.real_ip_header, "").split(",")[0].strip() or None
+        if not found:
+            hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+            for hop in reversed(hops):
+                if not _trusted(hop):
+                    found = hop
+                    break
+        if not found:
+            found = request.headers.get("x-real-ip", "").strip() or None
+        if found:
+            cand = found
     try:
         ip = ipaddress.ip_address(cand)
     except ValueError:

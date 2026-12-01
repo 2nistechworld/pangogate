@@ -143,6 +143,34 @@ Create a new **HTTP resource** in Pangolin, e.g. `access.example.com`, pointing 
 Check: open the page from your phone on mobile data. It must show your **mobile** IP, not a
 private `192.168.x.x` / `10.x.x.x` address.
 
+#### Other ways to publish the page
+
+The page doesn't have to go through Pangolin. Whatever is in front of it, `TRUSTED_PROXIES`
+must contain **every proxy between the visitor and the app** (the app reads the visitor's IP
+only from requests coming from these addresses):
+
+| Setup | `TRUSTED_PROXIES` | `REAL_IP_HEADER` |
+|---|---|---|
+| Pangolin → Newt → app | LAN IP of the Newt host, e.g. `192.168.1.10/32` | *(empty)* |
+| Reverse proxy (Traefik, nginx…) on the same Docker host → app | the Docker network shared with the proxy, e.g. `172.20.0.0/16` | *(empty)* |
+| Cloudflare Tunnel (`cloudflared`) → Traefik → app | the Docker network of `cloudflared` and Traefik, e.g. `172.20.0.0/16` | `CF-Connecting-IP` |
+
+Find a container's network subnet with:
+
+```bash
+docker network inspect <network> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
+```
+
+How the IP is found, for requests from a trusted proxy: `REAL_IP_HEADER` if set, else
+`X-Forwarded-For` read from right to left, skipping trusted proxies (so a fake
+`X-Forwarded-For` sent by the visitor is ignored), else `X-Real-IP`.
+
+With `REAL_IP_HEADER`, make sure the app and the proxy in front of it **can only be reached
+through that path** (for Cloudflare: through the tunnel), or someone could send the header
+themselves. Without Cloudflare's header, you can instead tell Traefik to trust `cloudflared`
+(`--entrypoints.websecure.forwardedHeaders.trustedIPs=<cloudflared network>`) and leave
+`REAL_IP_HEADER` empty.
+
 ### 5. Plex token (automatic removal) and admin access
 
 To remove the IPs of people you stop sharing with, the app reads your sharing list with the
@@ -193,7 +221,8 @@ All settings are environment variables, set in `docker-compose.yml`
 | `PANGOLIN_RESOURCE_ID` | *required* | ID of the Plex resource in Pangolin |
 | `PLEX_URL` | | Local Plex URL, used to read the server ID |
 | `PLEX_SERVER_ID` | | Plex `machineIdentifier`, instead of `PLEX_URL` |
-| `TRUSTED_PROXIES` | private ranges | Addresses allowed to set `X-Real-IP` / `X-Forwarded-For` |
+| `TRUSTED_PROXIES` | private ranges | Proxies allowed to tell the app the visitor's IP (see *Other ways to publish the page*) |
+| `REAL_IP_HEADER` | | Header holding the visitor's IP, e.g. `CF-Connecting-IP` behind Cloudflare |
 | `MAX_IPS_PER_USER` | `3` | IPs per user |
 | `RULE_PRIORITY_MIN` / `MAX` | `100` / `899` | Priority range of the whitelist rules |
 | `REVOKE_UNSHARED` | `true` | Remove IPs of users no longer shared with |

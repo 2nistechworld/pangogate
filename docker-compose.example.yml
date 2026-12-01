@@ -29,6 +29,9 @@ services:
       # Address the app sees for requests coming through Pangolin
       # (usually the LAN IP of the host running Newt). Only it may set X-Real-IP.
       TRUSTED_PROXIES: "192.168.1.10/32"
+      # Header with the visitor's IP set by your proxy, e.g. "CF-Connecting-IP"
+      # behind Cloudflare. Empty: X-Forwarded-For, then X-Real-IP. See README.
+      REAL_IP_HEADER: ""
 
       # --- secrets --------------------------------------------------------
       PANGOLIN_API_KEY: "CHANGE_ME"

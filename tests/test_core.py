@@ -308,3 +308,46 @@ def test_ip_header_ignored_from_untrusted_peer(trust_newt):
 def test_private_and_cgnat_addresses_are_refused(trust_newt):
     for bad in ("10.0.0.5", "100.64.1.1", "127.0.0.1", "fd00::1"):
         assert main.get_client_ip(req("192.168.1.10", {"X-Real-IP": bad}))[1]
+
+
+def test_pangolin_chain(trust_newt):
+    # Pangolin's Traefik (VPS) sets both headers to the visitor; Newt forwards as is
+    hdr = {"X-Forwarded-For": "82.1.2.3", "X-Real-IP": "82.1.2.3"}
+    assert main.get_client_ip(req("192.168.1.10", hdr)) == ("82.1.2.3", None)
+
+
+# Cloudflare edge -> cloudflared (172.20.0.3) -> Traefik (172.20.0.2) -> app
+DOCKER_NET = [ipaddress.ip_network("172.20.0.0/16")]
+
+
+@pytest.fixture
+def cloudflare(monkeypatch):
+    monkeypatch.setattr(main.settings, "trusted_proxies", DOCKER_NET)
+    monkeypatch.setattr(main.settings, "real_ip_header", "")
+
+
+def test_cloudflare_with_real_ip_header(cloudflare, monkeypatch):
+    monkeypatch.setattr(main.settings, "real_ip_header", "CF-Connecting-IP")
+    # Traefik doesn't trust cloudflared: it replaced XFF / X-Real-IP with cloudflared's IP
+    hdr = {"CF-Connecting-IP": "82.1.2.3", "X-Forwarded-For": "172.20.0.3", "X-Real-IP": "172.20.0.3"}
+    assert main.get_client_ip(req("172.20.0.2", hdr)) == ("82.1.2.3", None)
+
+
+def test_cloudflare_xff_when_traefik_trusts_cloudflared(cloudflare):
+    # Visitor forged an XFF; Cloudflare appended the real IP, Traefik appended cloudflared,
+    # and Traefik created X-Real-IP with cloudflared's address
+    hdr = {"X-Forwarded-For": "6.6.6.6, 82.1.2.3, 172.20.0.3", "X-Real-IP": "172.20.0.3"}
+    assert main.get_client_ip(req("172.20.0.2", hdr)) == ("82.1.2.3", None)
+
+
+def test_cloudflare_without_config_is_refused_not_guessed(cloudflare):
+    # Traefik replaced everything with cloudflared's IP: nothing public -> refused
+    hdr = {"CF-Connecting-IP": "82.1.2.3", "X-Forwarded-For": "172.20.0.3", "X-Real-IP": "172.20.0.3"}
+    ip, err = main.get_client_ip(req("172.20.0.2", hdr))
+    assert ip == "172.20.0.3" and err
+
+
+def test_real_ip_header_ignored_from_untrusted_peer(cloudflare, monkeypatch):
+    monkeypatch.setattr(main.settings, "real_ip_header", "CF-Connecting-IP")
+    ip, err = main.get_client_ip(req("192.168.5.5", {"CF-Connecting-IP": "1.2.3.4"}))
+    assert ip == "192.168.5.5" and err
