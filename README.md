@@ -106,13 +106,28 @@ curl -L -o docker-compose.yml \
 chmod 600 docker-compose.yml          # it contains your secrets
 openssl rand -hex 32                  # paste the result into SESSION_SECRET
 nano docker-compose.yml               # see "Configuration" below
-mkdir -p data && sudo chown 10001:10001 data   # the container runs as uid 10001
+mkdir -p data && sudo chown 10001:10001 data   # the default container user, see below
 docker compose up -d
 docker compose logs -f
 ```
 
 The log shows your Plex server ID and any configuration warnings. The SQLite database is
 created in `./data`.
+
+**Choosing the user the app runs as.** By default the container runs as uid/gid `10001`.
+To have the files in `./data` owned by one of your users instead, set `user:` in
+`docker-compose.yml` and give that user the folder:
+
+```yaml
+    user: "1000:1000"        # find yours with: id -u; id -g
+```
+```bash
+sudo chown -R 1000:1000 data
+docker compose up -d
+```
+
+`user: "0:0"` runs as root; it works, but a non-root user is safer. If the folder doesn't
+belong to the chosen user, the app stops at startup and the log gives the `chown` command to run.
 
 ### 4. Publish the page through Pangolin
 
@@ -212,7 +227,7 @@ IDs, no secrets. Back it up with the rest of your Docker volumes.
   to the app's IP.
 - Secrets (`PANGOLIN_API_KEY`, `PLEX_TOKEN`, `SESSION_SECRET`, `NTFY_TOKEN`) only come from
   environment variables: keep `docker-compose.yml` private (`chmod 600`) and never commit it.
-  The container runs as a non-root user.
+  The container runs as a non-root user by default (uid `10001`, or the one you set with `user:`).
 - Sessions are signed cookies (`HttpOnly`, `Secure`, `SameSite=Lax`, 1 hour), forms carry a
   CSRF token, and the page sends a strict Content-Security-Policy: the only script allowed is
   the app's own `/static/login.js`, which may only talk to the app and `https://plex.tv`.

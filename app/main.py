@@ -617,7 +617,16 @@ async def _periodic_reconcile() -> None:
 async def lifespan(app: FastAPI):
     if miss := settings.missing():
         raise RuntimeError(f"Missing settings: {', '.join(miss)}")
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError:
+        pass  # reported just below
+    if not os.access(settings.data_dir, os.W_OK | os.X_OK):
+        uid, gid = os.getuid(), os.getgid()
+        raise RuntimeError(
+            f"{settings.data_dir} is not writable by the user the app runs as ({uid}:{gid}). "
+            f"On the host, run: chown -R {uid}:{gid} <your data folder>  "
+            f"(or change 'user:' in docker-compose.yml)")
     store = Store(settings.data_dir / "plex-access.db")
     client_id = store.kv_get("plex_client_id")
     if not client_id:
