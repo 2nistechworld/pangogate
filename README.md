@@ -11,7 +11,7 @@ This app gives you a whitelist instead:
 2. The app checks with plex.tv that this account **has access to your Plex server**.
 3. The user clicks **Authorize this connection**: the app adds an `ACCEPT / IP` rule for
    their public IP on your Plex resource in Pangolin, through the Pangolin Integration API.
-4. Everyone else is blocked by your `DROP` rules.
+4. Everyone else gets Pangolin's login page, as before (or is blocked outright, if you prefer).
 
 > Not affiliated with Plex Inc. or Fossorial (Pangolin).
 
@@ -225,9 +225,11 @@ admin page reminds you that automatic removal is off.
 
 Then sign in to the page with the owner's Plex account: you are admin (see **Admin →**).
 
-### 6. Switch your Plex resource to whitelist-only
+### 6. Add the whitelist to your Plex resource
 
-Do this **after** your users have authorized their IPs, or they will lose access until they do.
+Keep **Pangolin authentication on** for the Plex resource. The rules the app creates let
+authorized IPs *skip* Pangolin's login (which Plex apps can't use), and everyone else still gets
+the Pangolin login page. Nobody loses access while your users authorize their IPs.
 
 Pangolin → Plex resource → **Rules**:
 
@@ -235,15 +237,20 @@ Pangolin → Plex resource → **Rules**:
 |---|---|---|---|---|
 | 1–99 | *(free)* | | | your own manual rules, e.g. a friend's fixed IP |
 | 100–899 | ACCEPT | IP | *managed by the app* | |
+
+Remove any `ACCEPT COUNTRY` rules: they let everyone in those countries skip the login too. In
+the app, **Admin → Re-sync & re-check** should say *No issues found*.
+
+**Alternative: block everyone else completely.** Turn Pangolin authentication **off** for the
+Plex resource and add `DROP` rules after the app's range:
+
+| Priority | Action | Match | Value | |
+|---|---|---|---|---|
 | 1000 | DROP | CIDR | `0.0.0.0/0` | block every other IPv4 |
 | 1001 | DROP | CIDR | `::/0` | block every other IPv6 |
 
-Remove any `ACCEPT COUNTRY` rules. In the app, **Admin → Re-sync & re-check** should say
-*No issues found*.
-
-**Alternative: keep Pangolin authentication on the Plex resource.** The whitelist rules then
-let authorized IPs *skip* Pangolin's login (which Plex apps can't use), and everyone else gets
-the Pangolin login page instead of being blocked. The `DROP` rules are optional in this mode.
+Unauthorized visitors then get no login page at all. Do this **after** your users have
+authorized their IPs, or they will lose access until they do.
 
 ### 7. Plex settings
 
