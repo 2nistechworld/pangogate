@@ -223,6 +223,7 @@ All settings are environment variables, set in `docker-compose.yml`
 | `PLEX_SERVER_ID` | | Plex `machineIdentifier`, instead of `PLEX_URL` |
 | `TRUSTED_PROXIES` | private ranges | Proxies allowed to tell the app the visitor's IP (see *Other ways to publish the page*) |
 | `REAL_IP_HEADER` | | Header holding the visitor's IP, e.g. `CF-Connecting-IP` behind Cloudflare |
+| `ALLOW_IPV6` | `true` | `false` refuses visitors connected over IPv6 (see *IPv4 vs IPv6*) |
 | `MAX_IPS_PER_USER` | `3` | IPs per user |
 | `RULE_PRIORITY_MIN` / `MAX` | `100` / `899` | Priority range of the whitelist rules |
 | `REVOKE_UNSHARED` | `true` | Remove IPs of users no longer shared with |
@@ -243,12 +244,36 @@ IDs, no secrets. Back it up with the rest of your Docker volumes.
   customers (CGNAT).
 - **Dynamic IPs**: when a user's provider changes their IP, Plex stops working for them until
   they visit the page again. It takes a few seconds.
-- **IPv4 vs IPv6**: the IP the page sees must be the one the Plex app uses. If your Pangolin
-  server has IPv6, a phone may reach the page over IPv6 while the TV uses IPv4. Publishing the
-  page with an IPv4-only (`A`) DNS record avoids this.
+- **IPv4 vs IPv6**: see the section below.
 - **Revocation** runs at each sync (every `RECONCILE_MINUTES`). If plex.tv can't be reached,
   nobody is removed.
 - Plex's own login still protects your media: the whitelist only decides who can reach it.
+
+### IPv4 vs IPv6
+
+The IP the page sees must be the one the Plex apps use. A device with both IPv4 and IPv6 can
+reach the page over IPv6 while Plex is reached over IPv4 (for example if your Pangolin server
+has no IPv6): the IPv6 that gets authorized is then useless. The app can't find the visitor's
+IPv4 by itself: when they connect over IPv6, their IPv4 never reaches it.
+
+- **Serve the page over IPv4 only**: publish its hostname with an `A` record and no `AAAA`
+  record. A Pangolin server without IPv6 does this already.
+- **Behind Cloudflare** (proxied DNS or Cloudflare Tunnel), Cloudflare publishes an IPv6
+  address for every proxied hostname. Turn it off for the zone with **Network → IPv6
+  Compatibility**; if that switch is greyed out on your plan, use the API with a token that has
+  *Zone Settings: Edit* (the Zone ID is on the domain's Overview page):
+
+  ```bash
+  curl -X PATCH "https://api.cloudflare.com/client/v4/zones/<ZONE_ID>/settings/ipv6" \
+    -H "Authorization: Bearer <API_TOKEN>" -H "Content-Type: application/json" \
+    --data '{"value":"off"}'
+  ```
+
+  This applies to every proxied hostname of the zone. Don't use Cloudflare's *Pseudo IPv4*:
+  it replaces the IPv6 with a made-up address, not the visitor's real IPv4.
+- **Safety net**: `ALLOW_IPV6: "false"` makes the app refuse visitors connected over IPv6, with a
+  message asking them to use an IPv4 connection, instead of authorizing an address that won't
+  work.
 
 ## Security
 

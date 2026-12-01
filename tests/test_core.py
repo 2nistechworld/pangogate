@@ -347,6 +347,18 @@ def test_cloudflare_without_config_is_refused_not_guessed(cloudflare):
     assert ip == "172.20.0.3" and err
 
 
+def test_ipv6_allowed_by_default(cloudflare):
+    hdr = {"X-Forwarded-For": "2a01:4f8::1"}
+    assert main.get_client_ip(req("172.20.0.2", hdr)) == ("2a01:4f8::1", None)
+
+
+def test_ipv6_refused_when_disabled(cloudflare, monkeypatch):
+    monkeypatch.setattr(main.settings, "allow_ipv6", False)
+    ip, err = main.get_client_ip(req("172.20.0.2", {"X-Forwarded-For": "2a01:4f8::1"}))
+    assert ip == "2a01:4f8::1" and "IPv6" in err
+    assert main.get_client_ip(req("172.20.0.2", {"X-Forwarded-For": "82.1.2.3"})) == ("82.1.2.3", None)
+
+
 def test_real_ip_header_ignored_from_untrusted_peer(cloudflare, monkeypatch):
     monkeypatch.setattr(main.settings, "real_ip_header", "CF-Connecting-IP")
     ip, err = main.get_client_ip(req("192.168.5.5", {"CF-Connecting-IP": "1.2.3.4"}))

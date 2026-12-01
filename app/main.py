@@ -68,6 +68,8 @@ class Settings:
         # Header holding the visitor's IP, set by the proxy in front (e.g. CF-Connecting-IP
         # for Cloudflare). Empty: use X-Forwarded-For, then X-Real-IP.
         self.real_ip_header = _env("REAL_IP_HEADER")
+        # false: refuse IPv6 visitors (useful when Plex is only reachable over IPv4)
+        self.allow_ipv6 = _env("ALLOW_IPV6", "true").lower() in ("1", "true", "yes", "on")
         self.admins ={u.strip().lower() for u in _env("ADMIN_USERS").split(",") if u.strip()}
         self.data_dir = Path(_env("DATA_DIR", "/data"))
         self.ntfy_url = _env("NTFY_URL", "https://ntfy.sh").rstrip("/")
@@ -743,6 +745,10 @@ def get_client_ip(request: Request) -> tuple[str | None, str | None]:
     if not ip.is_global:
         return str(ip), ("This is a private or local address, not a public internet IP. "
                          f"Open this page through {settings.public_url} from the network you want to authorize.")
+    if ip.version == 6 and not settings.allow_ipv6:
+        return str(ip), ("You are connected over IPv6, but Plex is reached over IPv4 here, so this "
+                         "address can't be authorized. Open this page from a connection that uses IPv4 "
+                         "(for example another network, or with IPv6 turned off on your device).")
     return str(ip), None
 
 
