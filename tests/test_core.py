@@ -15,14 +15,15 @@ SERVER = "0123456789abcdef0123456789abcdef01234567"
 
 
 class FakePangolin:
-    def __init__(self, rules=None, apply_rules=True):
+    def __init__(self, rules=None, apply_rules=True, rid=2, name="Plex"):
+        self.rid, self.name = rid, name
         self.rules = list(rules or [])
         self.apply_rules = apply_rules
         self.next_id = 1000
         self.fail_create = False
 
     async def get_resource(self):
-        return {"applyRules": self.apply_rules}
+        return {"applyRules": self.apply_rules, "name": self.name}
 
     async def list_rules(self):
         return [dict(r) for r in self.rules]
@@ -157,7 +158,7 @@ def test_empty_rule_list_is_treated_as_a_glitch():
 def test_reconcile_removes_orphan_rules():
     mgr, pg, store, _ = make()
     run(mgr.register("u1", "alice", "203.0.113.1"))
-    store.set_rule("198.51.100.1", run(pg.create_ip_rule("198.51.100.1", 150)))  # orphan
+    store.set_rule(pg.rid, "198.51.100.1", run(pg.create_ip_rule("198.51.100.1", 150)))  # orphan
     run(mgr.reconcile())
     assert set(pg.ip_rules()) == {"203.0.113.1"}
 
@@ -380,3 +381,108 @@ def test_real_ip_header_ignored_from_untrusted_peer(cloudflare, monkeypatch):
     monkeypatch.setattr(main.settings, "real_ip_header", "CF-Connecting-IP")
     ip, err = main.get_client_ip(req("192.168.5.5", {"CF-Connecting-IP": "1.2.3.4"}))
     assert ip == "192.168.5.5" and err
+
+
+# ---------------------------------------------------------------- several resources
+
+def make_multi(allowed=None):
+    plex = FakePangolin(GOOD_RULES, rid=2, name="Plex")
+    seer = FakePangolin([], rid=6, name="Seer")
+    seer.next_id = 5000                               # rule ids are global in Pangolin
+    store = Store(Path(tempfile.mkdtemp()) / "t.db")
+    sent = []
+
+    async def notify(title, msg, **kw):
+        sent.append(msg)
+
+    mgr = AccessManager(store, [plex, seer], 3, 100, 899, notify=notify, allowed_users=allowed)
+    return mgr, plex, seer, store, sent
+
+
+def test_ip_is_whitelisted_on_every_resource():
+    mgr, plex, seer, store, _ = make_multi()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    assert set(plex.ip_rules()) == set(seer.ip_rules()) == {"203.0.113.1"}
+    run(mgr.remove("u1", "203.0.113.1"))
+    assert plex.ip_rules() == {} and seer.ip_rules() == {}
+
+
+def test_replacing_an_ip_updates_every_resource():
+    mgr, plex, seer, *_ = make_multi()
+    for i in (1, 2, 3, 4):
+        run(mgr.register("u1", "alice", f"203.0.113.{i}"))
+    expected = {"203.0.113.2", "203.0.113.3", "203.0.113.4"}
+    assert set(plex.ip_rules()) == set(seer.ip_rules()) == expected
+
+
+def test_failure_on_second_resource_leaves_no_entry():
+    mgr, plex, seer, store, _ = make_multi()
+    seer.fail_create = True
+    with pytest.raises(PangolinError):
+        run(mgr.register("u1", "alice", "203.0.113.1"))
+    assert store.entry("u1", "203.0.113.1") is None
+    seer.fail_create = False
+    run(mgr.reconcile())                    # the half-made rule on Plex is cleaned up
+    assert plex.ip_rules() == {} and seer.ip_rules() == {}
+
+
+def test_new_resource_gets_existing_ips_at_sync():
+    mgr, plex, seer, store, _ = make_multi()
+    single = AccessManager(store, plex, 3, 100, 899)       # before Seer was added
+    run(single.register("u1", "alice", "203.0.113.1"))
+    assert seer.ip_rules() == {}
+    run(mgr.reconcile())
+    assert set(seer.ip_rules()) == {"203.0.113.1"} and len(plex.ip_rules()) == 1
+
+
+def test_rule_deleted_on_one_resource_removes_the_ip_everywhere():
+    mgr, plex, seer, store, sent = make_multi()
+    seer.rules = [dict(GOOD_RULES[0], ruleId=40)]        # not empty, so not taken for a glitch
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    run(seer.delete_rule(seer.ip_rules()["203.0.113.1"]["ruleId"]))
+    run(mgr.reconcile())
+    assert plex.ip_rules() == {} and seer.ip_rules() == {}
+    assert store.entry("u1", "203.0.113.1") is None
+    assert any("deleted in Pangolin" in m and "alice" in m for m in sent)
+
+
+def test_removed_resource_is_cleaned_up():
+    mgr, plex, seer, store, _ = make_multi()
+    run(mgr.register("u1", "alice", "203.0.113.1"))
+    plex.for_resource = lambda rid: seer                    # client for a no-longer-listed id
+    only_plex = AccessManager(store, plex, 3, 100, 899)
+    run(only_plex.reconcile())
+    assert seer.ip_rules() == {} and set(plex.ip_rules()) == {"203.0.113.1"}
+    assert store.rules_on(6) == []
+
+
+def test_warnings_name_the_resource():
+    mgr, plex, seer, *_ = make_multi()
+    seer.rules = [{"ruleId": 9, "action": "ACCEPT", "match": "COUNTRY", "value": "FR", "priority": 1, "enabled": True}]
+    run(mgr.reconcile())
+    assert any(w.startswith("Seer: ACCEPT COUNTRY FR") for w in mgr.warnings)
+    assert not any(w.startswith("Plex:") for w in mgr.warnings)
+
+
+def test_old_database_is_migrated(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript("CREATE TABLE rules (ip TEXT PRIMARY KEY, rule_id INTEGER NOT NULL);"
+                      "CREATE TABLE entries (user_id TEXT NOT NULL, username TEXT NOT NULL, plex_id INTEGER,"
+                      " ip TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,"
+                      " PRIMARY KEY (user_id, ip));"
+                      "INSERT INTO entries VALUES ('u1', 'alice', 5, '203.0.113.1', 1, 1);"
+                      "INSERT INTO rules VALUES ('203.0.113.1', 77);")
+    con.commit(); con.close()
+    store = Store(db)
+    # Seer listed FIRST: the old rule must still be matched to Plex by its id, not deleted
+    plex = FakePangolin(GOOD_RULES + [{"ruleId": 77, "action": "ACCEPT", "match": "IP",
+                                       "value": "203.0.113.1", "priority": 100, "enabled": True}], rid=2)
+    seer = FakePangolin([], rid=6, name="Seer")
+    seer.next_id = 5000
+    run(AccessManager(store, [seer, plex], 3, 100, 899).reconcile())
+    assert store.entry("u1", "203.0.113.1") is not None
+    assert store.rule_for(2, "203.0.113.1") == 77 and [r["ruleId"] for r in plex.rules if r["match"] == "IP"] == [77]
+    assert set(seer.ip_rules()) == {"203.0.113.1"}
+    assert store.rules_on(0) == []

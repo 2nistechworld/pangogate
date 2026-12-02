@@ -31,6 +31,8 @@ This app gives you a whitelist instead:
 - Users on the same IP share one rule; rules you created by hand are never touched.
 - Admin page for the server owner: all IPs, remove buttons, and a check of your Pangolin rules
   (rules in the wrong order, missing IPv6 block, country rules still open…).
+- **Several resources**: the same IPs can be whitelisted on other Pangolin resources too
+  (e.g. Overseerr/Jellyseerr next to Plex).
 - Re-syncs with Pangolin every hour. Deleting one of its rules in Pangolin removes that IP from the app too.
 - Optional [ntfy](https://ntfy.sh) notifications for every change.
 - Small: one Python container, SQLite, no JavaScript.
@@ -252,6 +254,23 @@ Plex resource and add `DROP` rules after the app's range:
 Unauthorized visitors then get no login page at all. Do this **after** your users have
 authorized their IPs, or they will lose access until they do.
 
+#### Whitelisting on several resources
+
+To let the same users reach other services the same way (for example Overseerr or
+Jellyseerr next to Plex), list their resource IDs: `PANGOLIN_RESOURCE_ID: "2,6"`.
+
+- Each authorized IP gets an `ACCEPT / IP` rule on **every** listed resource. Removing,
+  replacing or revoking an IP removes it everywhere.
+- Adding a resource to the list: at the next sync (at startup, every hour, or **Admin →
+  Re-sync**), the IPs already authorized are added to it.
+- Removing a resource from the list: the app deletes the rules it created there.
+- Deleting one of the app's rules by hand on any resource removes that IP from the app, and so
+  from the other resources too.
+- Set up the rules of each resource as in step 6: the same priority range
+  (`RULE_PRIORITY_MIN`–`MAX`) is used on all of them. The admin page checks each one and names
+  the resource in its warnings.
+- Who can sign in is still decided by access to your Plex server.
+
 ### 7. Plex settings
 
 Plex apps must connect through Pangolin: Plex → Settings → Network →
@@ -268,7 +287,7 @@ All settings are environment variables, set in `docker-compose.yml`
 | `PANGOLIN_API_URL` | *required* | Integration API base URL, ending in `/v1` |
 | `PANGOLIN_API_KEY` | *required* | Pangolin API key |
 | `SESSION_SECRET` | random | Signs session cookies (`openssl rand -hex 32`, 32 characters minimum: the app refuses to start with a placeholder like `CHANGE_ME`); if unset, users are signed out at each restart |
-| `PANGOLIN_RESOURCE_ID` | *required* | ID of the Plex resource in Pangolin |
+| `PANGOLIN_RESOURCE_ID` | *required* | ID of the Plex resource in Pangolin. Several resources, comma separated: `2,6` (see *Whitelisting on several resources*) |
 | `PLEX_URL` | | Local Plex URL, used to read the server ID |
 | `PLEX_SERVER_ID` | | Plex `machineIdentifier`, instead of `PLEX_URL` |
 | `TRUSTED_PROXIES` | private ranges | Proxies allowed to tell the app the visitor's IP (see *Other ways to publish the page*) |

@@ -53,7 +53,10 @@ class Settings:
         self.public_url = _env("PUBLIC_URL").rstrip("/")
         self.pangolin_url = _env("PANGOLIN_API_URL").rstrip("/")
         self.pangolin_key = _env("PANGOLIN_API_KEY")
-        self.resource_id = int(_env("PANGOLIN_RESOURCE_ID", "0") or 0)
+        # One or more Pangolin resources to whitelist on, e.g. "2" or "2,6"
+        ids = [int(x) for x in _env("PANGOLIN_RESOURCE_ID").replace(" ", "").split(",") if x and x != "0"]
+        self.resource_ids = list(dict.fromkeys(ids))
+        self.resource_id = self.resource_ids[0] if self.resource_ids else 0
         self.plex_url = _env("PLEX_URL").rstrip("/")
         self.plex_server_id = _env("PLEX_SERVER_ID")
         self.max_ips = int(_env("MAX_IPS_PER_USER", "3"))
@@ -113,10 +116,14 @@ CREATE TABLE IF NOT EXISTS entries (
     last_seen  INTEGER NOT NULL,
     PRIMARY KEY (user_id, ip)
 );
--- Pangolin rules created by this app (one per IP, shared by users on the same IP)
+-- Pangolin rules created by this app: one per resource and IP, shared by users on the
+-- same IP. resource_id 0 = rule from a version that managed a single resource, matched
+-- to its resource at the next sync.
 CREATE TABLE IF NOT EXISTS rules (
-    ip      TEXT PRIMARY KEY,
-    rule_id INTEGER NOT NULL
+    resource_id INTEGER NOT NULL,
+    ip          TEXT NOT NULL,
+    rule_id     INTEGER NOT NULL,
+    PRIMARY KEY (resource_id, ip)
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
@@ -128,7 +135,14 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(entries)")}
+        rule_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(rules)")}
         with self.db:
+            if "resource_id" not in rule_cols:  # databases from versions with a single resource
+                self.db.execute("ALTER TABLE rules RENAME TO rules_v1")
+                self.db.execute("CREATE TABLE rules (resource_id INTEGER NOT NULL, ip TEXT NOT NULL, "
+                                "rule_id INTEGER NOT NULL, PRIMARY KEY (resource_id, ip))")
+                self.db.execute("INSERT INTO rules (resource_id, ip, rule_id) SELECT 0, ip, rule_id FROM rules_v1")
+                self.db.execute("DROP TABLE rules_v1")
             if "plex_id" not in cols:  # databases created by the first version
                 self.db.execute("ALTER TABLE entries ADD COLUMN plex_id INTEGER")
             # Secrets live in environment variables only: drop a token saved by older versions
@@ -154,8 +168,8 @@ class Store:
 
     def all_entries(self) -> list[sqlite3.Row]:
         return self.db.execute(
-            "SELECT e.*, r.rule_id FROM entries e LEFT JOIN rules r ON r.ip = e.ip "
-            "ORDER BY lower(e.username), e.last_seen DESC"
+            "SELECT e.*, (SELECT group_concat(r.rule_id, ', ') FROM rules r WHERE r.ip = e.ip) AS rule_id "
+            "FROM entries e ORDER BY lower(e.username), e.last_seen DESC"
         ).fetchall()
 
     def entry(self, user_id: str, ip: str) -> sqlite3.Row | None:
@@ -198,20 +212,27 @@ class Store:
         return [r["ip"] for r in self.db.execute("SELECT DISTINCT ip FROM entries")]
 
     # rules
-    def rule_for(self, ip: str) -> int | None:
-        row = self.db.execute("SELECT rule_id FROM rules WHERE ip=?", (ip,)).fetchone()
+    def rule_for(self, rid: int, ip: str) -> int | None:
+        row = self.db.execute("SELECT rule_id FROM rules WHERE resource_id=? AND ip=?", (rid, ip)).fetchone()
         return row["rule_id"] if row else None
 
     def all_rules(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM rules").fetchall()
 
-    def set_rule(self, ip: str, rule_id: int) -> None:
-        with self.db:
-            self.db.execute("INSERT OR REPLACE INTO rules (ip, rule_id) VALUES (?, ?)", (ip, rule_id))
+    def rules_on(self, rid: int) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM rules WHERE resource_id=?", (rid,)).fetchall()
 
-    def del_rule(self, ip: str) -> None:
+    def rules_for_ip(self, ip: str) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM rules WHERE ip=?", (ip,)).fetchall()
+
+    def set_rule(self, rid: int, ip: str, rule_id: int) -> None:
         with self.db:
-            self.db.execute("DELETE FROM rules WHERE ip=?", (ip,))
+            self.db.execute("INSERT OR REPLACE INTO rules (resource_id, ip, rule_id) VALUES (?, ?, ?)",
+                            (rid, ip, rule_id))
+
+    def del_rule(self, rid: int, ip: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM rules WHERE resource_id=? AND ip=?", (rid, ip))
 
 
 # --------------------------------------------------------------------------
@@ -232,6 +253,12 @@ class Pangolin:
             headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
             timeout=20,
         )
+
+    def for_resource(self, rid: int) -> "Pangolin":
+        """Client for another resource, sharing this one's connection (close this one only)."""
+        other = Pangolin.__new__(Pangolin)
+        other.rid, other.http = rid, self.http
+        return other
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -280,10 +307,12 @@ class SharingUnavailable(Exception):
 
 
 class AccessManager:
-    def __init__(self, store: Store, pangolin: Pangolin, max_ips: int,
+    def __init__(self, store: Store, pangolin: "Pangolin | list[Pangolin]", max_ips: int,
                  prio_min: int, prio_max: int, notify=None, allowed_users=None) -> None:
         self.store = store
-        self.pg = pangolin
+        # One client per Pangolin resource the IPs are whitelisted on
+        self.pgs = list(pangolin) if isinstance(pangolin, (list, tuple)) else [pangolin]
+        self.pg = self.pgs[0]
         self.max_ips = max_ips
         self.prio_min = prio_min
         self.prio_max = prio_max
@@ -292,10 +321,17 @@ class AccessManager:
         self.allowed_users = allowed_users
         self.lock = asyncio.Lock()
         self.warnings: list[str] = []
+        self.names: dict[int, str] = {}  # resource id -> name, read at each sync
 
     async def _notify(self, title: str, msg: str, **kw) -> None:
         if self.notify:
             await self.notify(title, msg, **kw)
+
+    def _client(self, rid: int):
+        for pg in self.pgs:
+            if pg.rid == rid:
+                return pg
+        return self.pgs[0].for_resource(rid)  # a resource no longer configured
 
     def _free_priority(self, rules: list[dict]) -> int:
         used = {r["priority"] for r in rules}
@@ -305,10 +341,14 @@ class AccessManager:
         raise PangolinError(f"No free rule priority between {self.prio_min} and {self.prio_max}")
 
     async def _ensure_rule(self, ip: str) -> None:
-        """Make sure an ACCEPT rule exists in Pangolin for this IP."""
-        rules = await self.pg.list_rules()
+        """Make sure an ACCEPT rule exists for this IP on every resource."""
+        for pg in self.pgs:
+            await self._ensure_rule_on(pg, ip)
+
+    async def _ensure_rule_on(self, pg, ip: str) -> None:
+        rules = await pg.list_rules()
         ids = {r["ruleId"] for r in rules}
-        own = self.store.rule_for(ip)
+        own = self.store.rule_for(pg.rid, ip)
         if own is not None and own in ids:
             return
         manual = any(
@@ -317,21 +357,22 @@ class AccessManager:
             for r in rules
         )
         if manual:  # someone already allowed it by hand: don't duplicate, don't own it
-            self.store.del_rule(ip)
+            self.store.del_rule(pg.rid, ip)
             return
-        rule_id = await self.pg.create_ip_rule(ip, self._free_priority(rules))
-        self.store.set_rule(ip, rule_id)
-        log.info("Created Pangolin rule %s for %s", rule_id, ip)
+        rule_id = await pg.create_ip_rule(ip, self._free_priority(rules))
+        self.store.set_rule(pg.rid, ip, rule_id)
+        log.info("Created Pangolin rule %s for %s on resource %s", rule_id, ip, pg.rid)
 
     async def _release(self, ip: str) -> None:
-        """Delete our rule for this IP if no user needs it anymore."""
+        """Delete our rules for this IP if no user needs it anymore."""
         if self.store.ip_in_use(ip):
             return
-        rule_id = self.store.rule_for(ip)
-        if rule_id is not None:
-            await self.pg.delete_rule(rule_id)
-            self.store.del_rule(ip)
-            log.info("Deleted Pangolin rule %s for %s", rule_id, ip)
+        for row in self.store.rules_for_ip(ip):
+            if row["resource_id"] == 0:
+                continue  # not matched to a resource yet: the next sync handles it
+            await self._client(row["resource_id"]).delete_rule(row["rule_id"])
+            self.store.del_rule(row["resource_id"], ip)
+            log.info("Deleted Pangolin rule %s for %s on resource %s", row["rule_id"], ip, row["resource_id"])
 
     async def register(self, user_id: str, username: str, ip: str,
                        plex_id: int | None = None) -> dict:
@@ -408,30 +449,61 @@ class AccessManager:
         """Bring Pangolin in line with the database and refresh config warnings."""
         async with self.lock:
             revoked, sharing_warn = await self._revoke_unshared()
-            rules = await self.pg.list_rules()
-            ids = {r["ruleId"] for r in rules}
-            owned = self.store.all_rules()
-            deleted_by_admin, sync_warn = [], []
-            if owned and not rules:
-                # Pangolin answered with no rules at all: more likely a glitch than a real change
-                sync_warn.append("Pangolin returned no rules at all for this resource: nothing was removed. "
-                                 "If you really deleted every rule, click Re-sync again.")
-                ids = {row["rule_id"] for row in owned}
-            for row in owned:
-                if row["rule_id"] not in ids:
-                    # Deleted in Pangolin by an admin: treat it as "remove this IP"
-                    users = [e["username"] for e in self.store.all_entries() if e["ip"] == row["ip"]]
-                    for e in [e for e in self.store.all_entries() if e["ip"] == row["ip"]]:
-                        self.store.del_entry(e["user_id"], e["ip"])
-                    self.store.del_rule(row["ip"])
-                    deleted_by_admin.append((row["ip"], users))
-                elif not self.store.ip_in_use(row["ip"]):
-                    await self.pg.delete_rule(row["rule_id"])
-                    self.store.del_rule(row["ip"])
+            rules_by = {pg.rid: await pg.list_rules() for pg in self.pgs}
+            configured = set(rules_by)
+            deleted_by_admin: dict[str, list[str]] = {}
+            sync_warn: list[str] = []
+
+            # Rules saved by a single-resource version: find which resource each belongs to
+            for row in self.store.rules_on(0):
+                for rid, rules in rules_by.items():
+                    if any(r["ruleId"] == row["rule_id"] and r.get("value") == row["ip"] for r in rules):
+                        self.store.set_rule(rid, row["ip"], row["rule_id"])
+                        break
+                self.store.del_rule(0, row["ip"])
+
+            # Resources removed from PANGOLIN_RESOURCE_ID: delete the rules we made there
+            for row in self.store.all_rules():
+                if row["resource_id"] not in configured:
+                    try:
+                        await self._client(row["resource_id"]).delete_rule(row["rule_id"])
+                        self.store.del_rule(row["resource_id"], row["ip"])
+                    except PangolinError as e:
+                        sync_warn.append(f"Could not delete rule {row['rule_id']} ({row['ip']}) on resource "
+                                         f"{row['resource_id']}, which is no longer configured ({e}).")
+
+            for rid, rules in rules_by.items():
+                owned = self.store.rules_on(rid)
+                if owned and not rules:
+                    # Pangolin answered with no rules at all: more likely a glitch than a real change
+                    sync_warn.append(f"Pangolin returned no rules at all for resource {rid}: nothing was "
+                                     "removed. If you really deleted every rule, click Re-sync again.")
+                    continue
+                ids = {r["ruleId"] for r in rules}
+                for row in owned:
+                    if row["rule_id"] not in ids:
+                        # Deleted in Pangolin by an admin: treat it as "remove this IP" everywhere
+                        entries = [e for e in self.store.all_entries() if e["ip"] == row["ip"]]
+                        users = deleted_by_admin.setdefault(row["ip"], [])
+                        for e in entries:
+                            self.store.del_entry(e["user_id"], e["ip"])
+                            if e["username"] not in users:
+                                users.append(e["username"])
+                        self.store.del_rule(rid, row["ip"])
+
+            # Rules nobody needs anymore (on every resource), then missing ones
+            for row in self.store.all_rules():
+                if row["resource_id"] in configured and not self.store.ip_in_use(row["ip"]):
+                    await self._client(row["resource_id"]).delete_rule(row["rule_id"])
+                    self.store.del_rule(row["resource_id"], row["ip"])
             for ip in self.store.distinct_ips():
                 await self._ensure_rule(ip)
-            self.warnings = sharing_warn + sync_warn + await self._check_config(await self.pg.list_rules())
-        for ip, users in deleted_by_admin:
+
+            config_warn: list[str] = []
+            for pg in self.pgs:
+                config_warn += await self._check_config(pg, await pg.list_rules())
+            self.warnings = sharing_warn + sync_warn + config_warn
+        for ip, users in deleted_by_admin.items():
             msg = f"Rule for {ip} was deleted in Pangolin: removed it for {', '.join(users) or 'nobody'}"
             log.info(msg)
             await self._notify("Plex access: IP removed in Pangolin", msg, tags="wastebasket")
@@ -442,11 +514,14 @@ class AccessManager:
         for w in self.warnings:
             log.warning("Config: %s", w)
 
-    async def _check_config(self, rules: list[dict]) -> list[str]:
+    async def _check_config(self, pg, rules: list[dict]) -> list[str]:
         warn = []
         pangolin_auth = False  # with Pangolin auth on, non-whitelisted visitors get its login page
+        name = f"resource {pg.rid}"
         try:
-            res = await self.pg.get_resource()
+            res = await pg.get_resource()
+            name = res.get("name") or name
+            self.names[pg.rid] = name
             pangolin_auth = bool(res.get("sso") or res.get("emailWhitelistEnabled"))
             if not res.get("applyRules"):
                 warn.append("Rules are disabled on this Pangolin resource: enable them, otherwise the whitelist has no effect.")
@@ -471,7 +546,7 @@ class AccessManager:
                 warn.append(f"DROP {cidr} has priority {prio}, which is checked before (or among) the whitelist "
                             f"rules ({self.prio_min}-{self.prio_max}): whitelisted users may be blocked. "
                             f"Move it to {self.prio_max + 101 + (cidr == '::/0')} or higher.")
-        own_ids = {row["rule_id"] for row in self.store.all_rules()}
+        own_ids = {row["rule_id"] for row in self.store.rules_on(pg.rid)}
         off = sorted(r["value"] for r in disabled if r["ruleId"] in own_ids)
         if off:
             warn.append(f"{len(off)} whitelist rule(s) are disabled in Pangolin, so these IPs are not "
@@ -479,7 +554,9 @@ class AccessManager:
         for r in active:
             if r["action"] == "ACCEPT" and r["match"] in ("COUNTRY", "ASN", "REGION", "COUNTRY_IS_NOT"):
                 warn.append(f"ACCEPT {r['match']} {r['value']} (priority {r['priority']}) still lets anyone "
-                            f"matching it reach Plex without being whitelisted.")
+                            f"matching it in without being whitelisted.")
+        if len(self.pgs) > 1:  # say which resource each warning is about
+            warn = [f"{name}: {w}" for w in warn]
         return warn
 
 
@@ -657,7 +734,8 @@ async def lifespan(app: FastAPI):
     server_id = settings.plex_server_id or await fetch_server_id(settings.plex_url)
     log.info("Plex server id: %s", server_id)
 
-    pg = Pangolin(settings.pangolin_url, settings.pangolin_key, settings.resource_id)
+    pg = Pangolin(settings.pangolin_url, settings.pangolin_key, settings.resource_ids[0])
+    pgs = [pg] + [pg.for_resource(rid) for rid in settings.resource_ids[1:]]
     plex = PlexAuth(client_id, settings.app_name)
 
     async def allowed_users() -> set[int]:
@@ -671,7 +749,7 @@ async def lifespan(app: FastAPI):
             store.kv_set("owner_id", owner_id)
         return await plex.shared_user_ids(token, server_id) | {int(owner_id)}
 
-    mgr = AccessManager(store, pg, settings.max_ips, settings.prio_min, settings.prio_max, notify=ntfy,
+    mgr = AccessManager(store, pgs, settings.max_ips, settings.prio_min, settings.prio_max, notify=ntfy,
                         allowed_users=allowed_users if settings.revoke_unshared else None)
     S.update(store=store, mgr=mgr, plex=plex, server_id=server_id)
     await _safe_reconcile()
@@ -1008,7 +1086,9 @@ async def remove(request: Request, ip: str = Form(...), csrf: str = Form("")):
 @app.get("/admin")
 async def admin(request: Request):
     require_user(request, admin=True)
-    return render(request, "admin.html", entries=S["store"].all_entries(),
+    mgr = S["mgr"]
+    resources = [f"{mgr.names.get(pg.rid, 'resource')} ({pg.rid})" for pg in mgr.pgs]
+    return render(request, "admin.html", entries=S["store"].all_entries(), resources=resources,
                   warnings=S["mgr"].warnings, max_ips=settings.max_ips,
                   prio=(settings.prio_min, settings.prio_max))
 

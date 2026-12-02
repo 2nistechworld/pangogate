@@ -67,7 +67,7 @@ async def main() -> None:
         print("ok  removing a shared IP keeps the rule for the other user")
 
         # rule deleted by an admin in Pangolin -> the IP is removed, not recreated
-        await pg.delete_rule(store.rule_for("192.0.2.4"))
+        await pg.delete_rule(store.rule_for(pg.rid, "192.0.2.4"))
         await mgr.reconcile()
         assert "192.0.2.4" not in await ours() and store.entry("alice", "192.0.2.4") is None
         print("ok  a rule deleted in Pangolin removes the IP from the app")

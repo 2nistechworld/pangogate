@@ -29,7 +29,8 @@ services:
       #   remote:            https://api.example.com/v1
       #   same Docker host:  http://pangolin:3003/v1
       PANGOLIN_API_URL: "https://api.example.com/v1"
-      # ID of your Plex resource in Pangolin (GET /v1/org/<orgId>/resources)
+      # ID of your Plex resource in Pangolin (GET /v1/org/<orgId>/resources).
+      # Several resources, comma separated (e.g. Plex and Overseerr): "2,6"
       PANGOLIN_RESOURCE_ID: "0"
       # Your Plex server on the local network (to read its server ID),
       # or set PLEX_SERVER_ID to its machineIdentifier instead

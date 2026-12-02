@@ -11,6 +11,7 @@
       <button class="btn small ghost" type="submit">Re-sync &amp; re-check</button>
     </form>
   </div>
+  <p class="muted">IPs are whitelisted on: {{ resources|join(", ") }}</p>
   {% for w in warnings %}
     <div class="note warn">{{ w }}</div>
   {% else %}
@@ -22,7 +23,7 @@
   <h2>Authorized IPs ({{ entries|length }})</h2>
   {% if entries %}
   <div class="scroll"><table>
-    <tr><th>User</th><th>IP</th><th>Added</th><th>Last used</th><th>Rule</th><th></th></tr>
+    <tr><th>User</th><th>IP</th><th>Added</th><th>Last used</th><th>Rule{% if resources|length > 1 %}s{% endif %}</th><th></th></tr>
     {% for e in entries %}
     <tr>
       <td>{{ e.username }}</td>

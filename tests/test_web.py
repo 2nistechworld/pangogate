@@ -53,7 +53,7 @@ def client(monkeypatch, plextv):
     monkeypatch.setattr(main, "LIMITER", RateLimiter(100))
     main.S.update(plex=PlexAuth("client-123", "Plex Access", transport=httpx.MockTransport(plextv)),
                   store=Store(Path(tempfile.mkdtemp()) / "t.db"), server_id=SERVER,
-                  mgr=type("Mgr", (), {"warnings": []})())
+                  mgr=type("Mgr", (), {"warnings": [], "names": {}, "pgs": []})())
     # No "with": the lifespan (real Pangolin / Plex calls) does not run
     return TestClient(main.app)
 
