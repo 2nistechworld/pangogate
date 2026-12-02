@@ -33,6 +33,19 @@ logging.basicConfig(
 log = logging.getLogger("plex-access")
 
 
+class HideHealthChecks(logging.Filter):
+    """Keep the Docker health check (GET /healthz every 30 s) out of the request log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        path = str(args[2]) if len(args) >= 3 else record.getMessage()
+        return not path.split("?")[0].endswith("/healthz")
+
+
+# uvicorn sets up its loggers before importing the app, so this filter stays in place
+logging.getLogger("uvicorn.access").addFilter(HideHealthChecks())
+
+
 def _transport() -> httpx.AsyncHTTPTransport:
     """Retry failed connections (DNS errors, refused, connect timeouts).
 

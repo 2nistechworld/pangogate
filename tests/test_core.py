@@ -486,3 +486,15 @@ def test_old_database_is_migrated(tmp_path):
     assert store.rule_for(2, "203.0.113.1") == 77 and [r["ruleId"] for r in plex.rules if r["match"] == "IP"] == [77]
     assert set(seer.ip_rules()) == {"203.0.113.1"}
     assert store.rules_on(0) == []
+
+
+def test_health_checks_are_hidden_from_the_request_log():
+    import logging
+    f = main.HideHealthChecks()
+
+    def rec(path):
+        return logging.LogRecord("uvicorn.access", logging.INFO, "", 0,
+                                 '%s - "%s %s HTTP/%s" %d', ("127.0.0.1:5", "GET", path, "1.1", 200), None)
+
+    assert not f.filter(rec("/healthz"))
+    assert f.filter(rec("/")) and f.filter(rec("/callback")) and f.filter(rec("/admin"))
