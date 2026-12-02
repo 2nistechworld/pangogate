@@ -7,6 +7,7 @@ Pangolin resource (max N IPs per user; the oldest is replaced).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import logging
 import os
@@ -139,7 +140,20 @@ CREATE TABLE IF NOT EXISTS rules (
     PRIMARY KEY (resource_id, ip)
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- Signed-in sessions. The cookie only carries a random id, stored here as a SHA-256
+-- hash: deleting a row signs that browser out at once (logout, user revoked).
+CREATE TABLE IF NOT EXISTS sessions (
+    sid_hash   TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    plex_id    INTEGER,
+    name       TEXT NOT NULL,
+    admin      INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
 """
+
+SESSION_TTL = 3600  # seconds without activity before a session ends
 
 
 class Store:
@@ -223,6 +237,50 @@ class Store:
 
     def distinct_ips(self) -> list[str]:
         return [r["ip"] for r in self.db.execute("SELECT DISTINCT ip FROM entries")]
+
+    # sessions
+    @staticmethod
+    def _sid_hash(sid: str) -> str:
+        return hashlib.sha256(sid.encode()).hexdigest()
+
+    def new_session(self, user: dict, now: int) -> str:
+        sid = secrets.token_urlsafe(32)
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+            self.db.execute(
+                "INSERT INTO sessions (sid_hash, user_id, plex_id, name, admin, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (self._sid_hash(sid), user["id"], user.get("plex_id"), user["name"],
+                 int(bool(user.get("admin"))), now, now + SESSION_TTL))
+        return sid
+
+    def session_user(self, sid: str, now: int) -> dict | None:
+        """The signed-in user for this session id, or None if unknown or expired.
+        Each use extends the session (written at most once a minute)."""
+        h = self._sid_hash(sid)
+        row = self.db.execute("SELECT * FROM sessions WHERE sid_hash=? AND expires_at > ?", (h, now)).fetchone()
+        if not row:
+            return None
+        if row["expires_at"] - now < SESSION_TTL - 60:
+            with self.db:
+                self.db.execute("UPDATE sessions SET expires_at=? WHERE sid_hash=?", (now + SESSION_TTL, h))
+        return {"id": row["user_id"], "plex_id": row["plex_id"], "name": row["name"], "admin": bool(row["admin"])}
+
+    def end_session(self, sid: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE sid_hash=?", (self._sid_hash(sid),))
+
+    def end_sessions_not_in(self, allowed_plex_ids: set[int], now: int) -> list[str]:
+        """Sign out users whose Plex account is no longer allowed; returns their names."""
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+            rows = self.db.execute("SELECT sid_hash, plex_id, name FROM sessions").fetchall()
+            gone = [r for r in rows if r["plex_id"] is not None and r["plex_id"] not in allowed_plex_ids]
+            self.db.executemany("DELETE FROM sessions WHERE sid_hash=?", [(r["sid_hash"],) for r in gone])
+        return sorted({r["name"] for r in gone})
+
+    def session_count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
 
     # rules
     def rule_for(self, rid: int, ip: str) -> int | None:
@@ -442,6 +500,9 @@ class AccessManager:
         except Exception as e:  # network error etc.: never revoke on a failed lookup
             return [], [f"Could not read the Plex sharing list, nobody was removed ({e})."]
         revoked, warn, unknown = [], [], 0
+        signed_out = self.store.end_sessions_not_in(allowed, int(time.time()))
+        for name in signed_out:
+            log.info("Signed out %s: no longer has access to the Plex server", name)
         for u in self.store.users():
             if u["plex_id"] is None:
                 unknown += 1
@@ -778,7 +839,7 @@ app.add_middleware(
     SessionMiddleware,
     secret_key=_session_secret(),
     session_cookie="plex_access",
-    max_age=3600,
+    max_age=SESSION_TTL,
     same_site="lax",
     https_only=settings.public_url.startswith("https://"),
 )
@@ -907,8 +968,22 @@ def flash(request: Request, kind: str, text: str) -> None:
     request.session["flash"] = [kind, text]
 
 
+def current_user(request: Request) -> dict | None:
+    """The signed-in user, looked up server-side from the session id in the cookie."""
+    if hasattr(request.state, "user"):  # already looked up for this request
+        return request.state.user
+    request.session.pop("user", None)  # cookie content from versions before 1.3.0
+    user = None
+    if sid := request.session.get("sid"):
+        user = S["store"].session_user(sid, int(time.time()))
+        if not user:  # ended (logout elsewhere, revoked) or expired
+            request.session.clear()
+    request.state.user = user
+    return user
+
+
 def render(request: Request, name: str, **ctx):
-    user = request.session.get("user")
+    user = current_user(request)
     ctx.update(app_name=settings.app_name, user=user, flash=request.session.pop("flash", None),
                csrf=request.session.get("csrf", ""))
     return templates.TemplateResponse(request, name, ctx)
@@ -927,7 +1002,7 @@ def is_admin(info: dict, owner: bool) -> bool:
 
 
 def require_user(request: Request, csrf: str | None = None, admin: bool = False) -> dict:
-    user = request.session.get("user")
+    user = current_user(request)
     if not user:
         raise HTTPException(401, "Please sign in again.")
     if csrf is not None and not csrf_ok(request, csrf):
@@ -949,7 +1024,7 @@ async def healthz() -> str:
 @app.get("/")
 async def index(request: Request):
     ip, ip_error = get_client_ip(request)
-    user = request.session.get("user")
+    user = current_user(request)
     if not user:
         # Anti-forgery token for the browser sign-in step (/login/pin)
         request.session.setdefault("csrf", secrets.token_urlsafe(24))
@@ -1027,15 +1102,18 @@ async def callback(request: Request):
         flash(request, "error", f"The Plex account “{name}” doesn't have access to this server.")
         return back()
 
-    request.session.clear()
-    request.session["user"] = {
+    user = {
         "id": str(info.get("uuid") or info.get("id")),
         "plex_id": int(info["id"]) if info.get("id") is not None else None,
         "name": name,
         "admin": is_admin(info, owner),
     }
+    if old := request.session.get("sid"):
+        S["store"].end_session(old)
+    request.session.clear()  # new session id and form token: nothing carries over
+    request.session["sid"] = S["store"].new_session(user, int(time.time()))
     request.session["csrf"] = secrets.token_urlsafe(24)
-    log.info("Signed in: %s%s", name, " (admin)" if request.session["user"]["admin"] else "")
+    log.info("Signed in: %s%s", name, " (admin)" if user["admin"] else "")
 
     if owner and info.get("id") is not None:
         S["store"].kv_set("owner_id", str(info["id"]))  # not a secret: the owner is never revoked
@@ -1051,8 +1129,10 @@ async def _safe_reconcile() -> None:
 
 @app.post("/logout")
 async def logout(request: Request, csrf: str = Form("")):
-    if request.session.get("user") and not csrf_ok(request, csrf):
+    if current_user(request) and not csrf_ok(request, csrf):
         raise HTTPException(403, "Invalid form token, reload the page and try again.")
+    if sid := request.session.get("sid"):
+        S["store"].end_session(sid)  # the session ends on the server, not just in this browser
     request.session.clear()
     return back()
 

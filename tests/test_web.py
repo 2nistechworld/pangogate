@@ -142,6 +142,40 @@ def test_logout_needs_token_when_signed_in(client, plextv):
     assert "Sign in with Plex" in client.get("/").text
 
 
+def test_logout_ends_the_session_on_the_server(client, plextv):
+    sign_in(client, plextv)
+    stolen = client.cookies.get("plex_access")
+    page = client.get("/").text
+    client.post("/logout", data={"csrf": csrf_of(page)})
+    client.cookies.set("plex_access", stolen)          # replay the cookie from before logout
+    assert "Sign in with Plex" in client.get("/").text
+    assert client.post("/register", data={"csrf": csrf_of(page)}).status_code == 401
+
+
+def test_cookie_carries_no_user_data(client, plextv):
+    import base64
+    sign_in(client, plextv)
+    payload = client.cookies.get("plex_access").split(".")[0]
+    data = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode()
+    assert "alice" not in data and '"sid"' in data and '"user"' not in data
+
+
+def test_session_ended_server_side_signs_out(client, plextv):
+    sign_in(client, plextv)
+    store = main.S["store"]
+    assert store.session_count() == 1
+    store.db.execute("DELETE FROM sessions")             # e.g. user revoked by the hourly check
+    assert "Sign in with Plex" in client.get("/").text
+    assert client.get("/admin").status_code == 401
+
+
+def test_sign_in_replaces_the_previous_session(client, plextv):
+    sign_in(client, plextv)
+    plextv.approved = False
+    sign_in(client, plextv)
+    assert main.S["store"].session_count() == 1
+
+
 def test_logout_without_session_just_redirects(client):
     assert client.post("/logout", follow_redirects=False).status_code == 303
 

@@ -357,8 +357,11 @@ IPv4 by itself: when they connect over IPv6, their IPv4 never reaches it.
 - Notifications contain Plex usernames and IP addresses. On public `ntfy.sh` a topic is readable
   by anyone who knows its name, so use a long random topic (`openssl rand -hex 16`), an access
   token, or your own ntfy server.
-- Sessions are signed cookies (`HttpOnly`, `Secure`, `SameSite=Lax`, 1 hour), forms carry a
-  CSRF token, and the page sends a strict Content-Security-Policy: the only script allowed is
+- Sessions are kept on the server: the cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, signed)
+  only holds a random session id, and the database stores just a hash of it. Signing out ends
+  the session on the server, so a copied cookie stops working at once. A user you stop sharing
+  Plex with is signed out at the next hourly check, and a session ends after 1 hour without
+  activity. Forms carry a CSRF token, and the page sends a strict Content-Security-Policy: the only script allowed is
   the app's own `/static/login.js`, which may only talk to the app and `https://plex.tv`.
   Pages are sent with `Cache-Control: no-store`, plus HSTS when `PUBLIC_URL` uses `https://`.
 - Sign-in and actions are rate limited (`RATE_LIMIT_PER_MINUTE`), so the page can't be used to

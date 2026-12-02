@@ -221,6 +221,37 @@ def test_unshared_user_is_revoked():
     assert any("bob no longer has access" in m for m in sent)
 
 
+def test_unshared_user_is_signed_out():
+    async def allowed_users():
+        return {11}
+
+    mgr, pg, store, _ = make(allowed=allowed_users)
+    now = int(main.time.time())
+    alice = store.new_session({"id": "u1", "plex_id": 11, "name": "alice", "admin": False}, now)
+    bob = store.new_session({"id": "u2", "plex_id": 22, "name": "bob", "admin": False}, now)  # no IPs
+    run(mgr.reconcile())
+    assert store.session_user(alice, now)["name"] == "alice"
+    assert store.session_user(bob, now) is None
+
+
+# ---------------------------------------------------------------- sessions
+
+def test_session_store():
+    store = Store(Path(tempfile.mkdtemp()) / "t.db")
+    sid = store.new_session({"id": "u1", "plex_id": 11, "name": "alice", "admin": True}, 1000)
+    assert store.session_user(sid, 1001) == {"id": "u1", "plex_id": 11, "name": "alice", "admin": True}
+    assert store.session_user("forged", 1001) is None
+    # Only a hash of the id is stored: a copy of the database can't be used to sign in
+    assert sid not in str([tuple(r) for r in store.db.execute("SELECT * FROM sessions")])
+    # Activity extends the session; inactivity ends it
+    assert store.session_user(sid, 1000 + main.SESSION_TTL - 1)
+    assert store.session_user(sid, 1000 + 2 * main.SESSION_TTL - 2)
+    assert store.session_user(sid, 1000 + 4 * main.SESSION_TTL) is None
+    sid2 = store.new_session({"id": "u1", "plex_id": 11, "name": "alice", "admin": False}, 1000)
+    store.end_session(sid2)
+    assert store.session_user(sid2, 1001) is None
+
+
 def test_lookup_failure_never_revokes():
     async def allowed_users():
         raise httpx.ConnectError("plex.tv down")
