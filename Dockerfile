@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 LABEL org.opencontainers.image.title="PangoGate" \
       org.opencontainers.image.description="Let your Plex users whitelist their IP on a Pangolin resource" \
