@@ -1,8 +1,8 @@
 FROM python:3.13-slim
 
-LABEL org.opencontainers.image.title="plex_access" \
+LABEL org.opencontainers.image.title="PangoGate" \
       org.opencontainers.image.description="Let your Plex users whitelist their IP on a Pangolin resource" \
-      org.opencontainers.image.source="https://github.com/2nistechworld/plex_access" \
+      org.opencontainers.image.source="https://github.com/2nistechworld/pangogate" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data TZ=UTC

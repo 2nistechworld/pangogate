@@ -1,12 +1,12 @@
 # Copy to docker-compose.yml, fill in the values, then: docker compose up -d
 # docker-compose.yml holds your secrets: keep it private (chmod 600).
-name: plex-access
+name: pangogate
 services:
-  plex-access:
-    image: ghcr.io/2nistechworld/plex_access:latest
+  pangogate:
+    image: ghcr.io/2nistechworld/pangogate:latest
     # Or build from source: comment the line above and uncomment the next one
     # build: .
-    container_name: plex-access
+    container_name: pangogate
     restart: unless-stopped
     # User the app runs as (uid:gid). Files in ./data are written as this user,
     # so ./data must belong to it: chown -R 1000:1000 ./data
@@ -73,7 +73,7 @@ services:
       NTFY_TOPIC: ""
       NTFY_TOKEN: ""
       RECONCILE_MINUTES: "60"
-      APP_NAME: "Plex Access"
+      APP_NAME: "PangoGate"
       TZ: "UTC"
     volumes:
       - ./data:/data        # SQLite database (no secrets)
@@ -85,10 +85,10 @@ services:
     #   - proxy
     # labels:
     #   - traefik.enable=true
-    #   - traefik.http.routers.plex-access.rule=Host(`access.example.com`)
-    #   - traefik.http.routers.plex-access.entrypoints=web-secure
-    #   - traefik.http.routers.plex-access.tls.certresolver=myresolver
-    #   - traefik.http.services.plex-access.loadbalancer.server.port=8080
+    #   - traefik.http.routers.pangogate.rule=Host(`access.example.com`)
+    #   - traefik.http.routers.pangogate.entrypoints=web-secure
+    #   - traefik.http.routers.pangogate.tls.certresolver=myresolver
+    #   - traefik.http.services.pangogate.loadbalancer.server.port=8080
 
 # networks:
 #   proxy:

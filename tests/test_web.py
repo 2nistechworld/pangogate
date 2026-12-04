@@ -51,7 +51,7 @@ def client(monkeypatch, plextv):
     monkeypatch.setattr(main.settings, "public_url", "http://testserver")
     monkeypatch.setattr(main.settings, "admins", set())
     monkeypatch.setattr(main, "LIMITER", RateLimiter(100))
-    main.S.update(plex=PlexAuth("client-123", "Plex Access", transport=httpx.MockTransport(plextv)),
+    main.S.update(plex=PlexAuth("client-123", "PangoGate", transport=httpx.MockTransport(plextv)),
                   store=Store(Path(tempfile.mkdtemp()) / "t.db"), server_id=SERVER,
                   mgr=type("Mgr", (), {"warnings": [], "names": {}, "pgs": []})())
     # No "with": the lifespan (real Pangolin / Plex calls) does not run
@@ -144,10 +144,10 @@ def test_logout_needs_token_when_signed_in(client, plextv):
 
 def test_logout_ends_the_session_on_the_server(client, plextv):
     sign_in(client, plextv)
-    stolen = client.cookies.get("plex_access")
+    stolen = client.cookies.get("pangogate")
     page = client.get("/").text
     client.post("/logout", data={"csrf": csrf_of(page)})
-    client.cookies.set("plex_access", stolen)          # replay the cookie from before logout
+    client.cookies.set("pangogate", stolen)          # replay the cookie from before logout
     assert "Sign in with Plex" in client.get("/").text
     assert client.post("/register", data={"csrf": csrf_of(page)}).status_code == 401
 
@@ -155,7 +155,7 @@ def test_logout_ends_the_session_on_the_server(client, plextv):
 def test_cookie_carries_no_user_data(client, plextv):
     import base64
     sign_in(client, plextv)
-    payload = client.cookies.get("plex_access").split(".")[0]
+    payload = client.cookies.get("pangogate").split(".")[0]
     data = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode()
     assert "alice" not in data and '"sid"' in data and '"user"' not in data
 

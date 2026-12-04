@@ -1,4 +1,4 @@
-# plex_access
+# PangoGate
 
 Let your Plex users open your Plex server through [Pangolin](https://github.com/fosrl/pangolin)
 **only from IP addresses they have authorized themselves**, by signing in with their Plex account.
@@ -106,9 +106,9 @@ All settings, including the API key and tokens, are environment variables in
 `docker-compose.yml`. The app keeps no secrets on disk.
 
 ```bash
-mkdir plex-access && cd plex-access
+mkdir pangogate && cd pangogate
 curl -L -o docker-compose.yml \
-  https://raw.githubusercontent.com/2nistechworld/plex_access/main/docker-compose.example.yml
+  https://raw.githubusercontent.com/2nistechworld/pangogate/main/docker-compose.example.yml
 chmod 600 docker-compose.yml          # it contains your secrets
 openssl rand -hex 32                  # paste the result into SESSION_SECRET
 nano docker-compose.yml               # see "Configuration" below
@@ -183,11 +183,11 @@ The app joins Traefik's Docker network and gets its route from labels. No `ports
 Traefik reaches the app on that network, so nothing can bypass Traefik.
 
 ```yaml
-name: plex-access
+name: pangogate
 services:
-  plex-access:
-    image: ghcr.io/2nistechworld/plex_access:latest
-    container_name: plex-access
+  pangogate:
+    image: ghcr.io/2nistechworld/pangogate:latest
+    container_name: pangogate
     restart: unless-stopped
     environment:
       PUBLIC_URL: "https://access.example.com"
@@ -200,10 +200,10 @@ services:
       - proxy
     labels:
       - traefik.enable=true
-      - traefik.http.routers.plex-access.rule=Host(`access.example.com`)
-      - traefik.http.routers.plex-access.entrypoints=web-secure
-      - traefik.http.routers.plex-access.tls.certresolver=myresolver
-      - traefik.http.services.plex-access.loadbalancer.server.port=8080
+      - traefik.http.routers.pangogate.rule=Host(`access.example.com`)
+      - traefik.http.routers.pangogate.entrypoints=web-secure
+      - traefik.http.routers.pangogate.tls.certresolver=myresolver
+      - traefik.http.services.pangogate.loadbalancer.server.port=8080
 
 networks:
   proxy:
@@ -301,11 +301,23 @@ All settings are environment variables, set in `docker-compose.yml`
 | `RATE_LIMIT_PER_MINUTE` | `20` | Requests per minute per visitor IP (sign-in) and per signed-in user (actions); `0` = off |
 | `NTFY_URL` / `NTFY_TOPIC` / `NTFY_TOKEN` | `https://ntfy.sh` / *off* / | Notifications. On public ntfy.sh, anyone who knows the topic can read it: use a random one (`openssl rand -hex 16`) and/or a token |
 | `RECONCILE_MINUTES` | `60` | Sync interval with Pangolin and Plex |
-| `APP_NAME` | `Plex Access` | Page title and Plex device name |
+| `APP_NAME` | `PangoGate` | Page title and Plex device name |
 | `TZ` | `UTC` | Time zone for displayed dates |
 
 The SQLite database in `/data` holds who authorized which IP and the matching Pangolin rule
 IDs, no secrets. Back it up with the rest of your Docker volumes.
+
+## Upgrading from plex_access
+
+This app used to be called **plex_access**. To move an existing install to PangoGate:
+
+1. In your `docker-compose.yml`, change the image to `ghcr.io/2nistechworld/pangogate:latest`
+   (new versions are only published under this name). You can also rename the service and
+   `container_name`, and the Traefik router names if you use labels.
+2. If you set `APP_NAME: "Plex Access"`, change or remove it (the default is now `PangoGate`).
+3. Run `docker compose up -d`. Keep the same `./data` folder: the database is renamed from
+   `plex-access.db` to `pangogate.db` automatically, and the authorized IPs and Pangolin rules
+   are kept. Users have to sign in again once.
 
 ## Good to know
 
@@ -379,7 +391,7 @@ pytest -q                                # offline tests, no network needed
 PANGOLIN_API_URL=... PANGOLIN_API_KEY=... PANGOLIN_RESOURCE_ID=... python -I tests/live_check.py
 ```
 
-Pushing a tag `vX.Y.Z` builds and publishes the image `ghcr.io/2nistechworld/plex_access`
+Pushing a tag `vX.Y.Z` builds and publishes the image `ghcr.io/2nistechworld/pangogate`
 (`linux/amd64` and `linux/arm64`) with the tags `X.Y.Z`, `X.Y` and `latest`. Every push to
 `main` publishes `edge`.
 

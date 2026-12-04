@@ -1,4 +1,4 @@
-"""Plex Access - let Plex users whitelist their public IP on a Pangolin resource.
+"""PangoGate - let Plex users whitelist their public IP on a Pangolin resource.
 
 Flow: user signs in with Plex -> we check they can access our Plex server ->
 they click "Authorize this connection" -> we add an ACCEPT/IP rule on the
@@ -31,7 +31,7 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="%(asctime)s %(levelname)s %(message)s",
 )
-log = logging.getLogger("plex-access")
+log = logging.getLogger("pangogate")
 
 
 class HideHealthChecks(logging.Filter):
@@ -93,7 +93,7 @@ class Settings:
         self.ntfy_url = _env("NTFY_URL", "https://ntfy.sh").rstrip("/")
         self.ntfy_topic = _env("NTFY_TOPIC")
         self.ntfy_token = _env("NTFY_TOKEN")
-        self.app_name = _env("APP_NAME", "Plex Access")
+        self.app_name = _env("APP_NAME", "PangoGate")
         self.reconcile_minutes = int(_env("RECONCILE_MINUTES", "60"))
         # Requests per minute per visitor IP (sign-in) and per user (actions); 0 = off
         self.rate_limit = int(_env("RATE_LIMIT_PER_MINUTE", "20"))
@@ -470,7 +470,7 @@ class AccessManager:
         if removed:
             msg += f" (replaced {', '.join(removed)})"
         log.info(msg)
-        await self._notify("Plex access: IP authorized", msg, tags="key")
+        await self._notify("PangoGate: IP authorized", msg, tags="key")
         return {"added": True, "removed": removed}
 
     async def remove(self, user_id: str, ip: str, by: str | None = None) -> bool:
@@ -483,7 +483,7 @@ class AccessManager:
         who = by or row["username"]
         msg = f"{who} removed {ip}" + (f" for {row['username']}" if by else "")
         log.info(msg)
-        await self._notify("Plex access: IP removed", msg, tags="wastebasket")
+        await self._notify("PangoGate: IP removed", msg, tags="wastebasket")
         return True
 
     async def _revoke_unshared(self) -> tuple[list[tuple[str, list[str]]], list[str]]:
@@ -580,11 +580,11 @@ class AccessManager:
         for ip, users in deleted_by_admin.items():
             msg = f"Rule for {ip} was deleted in Pangolin: removed it for {', '.join(users) or 'nobody'}"
             log.info(msg)
-            await self._notify("Plex access: IP removed in Pangolin", msg, tags="wastebasket")
+            await self._notify("PangoGate: IP removed in Pangolin", msg, tags="wastebasket")
         for name, ips in revoked:
             msg = f"{name} no longer has access to the Plex server: removed {', '.join(ips) or 'no IPs'}"
             log.info(msg)
-            await self._notify("Plex access: user revoked", msg, tags="no_entry")
+            await self._notify("PangoGate: user revoked", msg, tags="no_entry")
         for w in self.warnings:
             log.warning("Config: %s", w)
 
@@ -800,7 +800,12 @@ async def lifespan(app: FastAPI):
             f"{settings.data_dir} is not writable by the user the app runs as ({uid}:{gid}). "
             f"On the host, run: chown -R {uid}:{gid} <your data folder>  "
             f"(or change 'user:' in docker-compose.yml)")
-    store = Store(settings.data_dir / "plex-access.db")
+    db = settings.data_dir / "pangogate.db"
+    legacy = settings.data_dir / "plex-access.db"  # name used before the app was renamed
+    if legacy.exists() and not db.exists():
+        legacy.rename(db)
+        log.info("Renamed %s to %s", legacy.name, db.name)
+    store = Store(db)
     client_id = store.kv_get("plex_client_id")
     if not client_id:
         client_id = str(uuid.uuid4())
@@ -838,7 +843,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 app.add_middleware(
     SessionMiddleware,
     secret_key=_session_secret(),
-    session_cookie="plex_access",
+    session_cookie="pangogate",
     max_age=SESSION_TTL,
     same_site="lax",
     https_only=settings.public_url.startswith("https://"),
@@ -1149,7 +1154,7 @@ async def register(request: Request, csrf: str = Form("")):
         res = await S["mgr"].register(user["id"], user["name"], ip, user.get("plex_id"))
     except PangolinError as e:
         log.error("Register %s for %s failed: %s", ip, user["name"], e)
-        await ntfy("Plex access: ERROR", f"Could not authorize {ip} for {user['name']}: {e}",
+        await ntfy("PangoGate: ERROR", f"Could not authorize {ip} for {user['name']}: {e}",
                    priority="high", tags="rotating_light")
         flash(request, "error", "Could not update access right now. The admin has been notified.")
         return back()
