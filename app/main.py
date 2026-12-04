@@ -32,6 +32,8 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
 )
 log = logging.getLogger("pangogate")
+APP_VERSION = os.environ.get("APP_VERSION", "dev")
+REPO_URL = "https://github.com/2nistechworld/pangogate"
 
 
 class HideHealthChecks(logging.Filter):
@@ -989,7 +991,7 @@ def current_user(request: Request) -> dict | None:
 
 def render(request: Request, name: str, **ctx):
     user = current_user(request)
-    ctx.update(app_name=settings.app_name, user=user, flash=request.session.pop("flash", None),
+    ctx.update(app_name=settings.app_name, app_version=APP_VERSION, repo_url=REPO_URL, user=user, flash=request.session.pop("flash", None),
                csrf=request.session.get("csrf", ""))
     return templates.TemplateResponse(request, name, ctx)
 

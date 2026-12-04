@@ -5,7 +5,9 @@ LABEL org.opencontainers.image.title="PangoGate" \
       org.opencontainers.image.source="https://github.com/2nistechworld/pangogate" \
       org.opencontainers.image.licenses="MIT"
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data TZ=UTC
+# Release number shown in the page footer (set by CI from the git tag)
+ARG APP_VERSION=dev
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data TZ=UTC APP_VERSION=$APP_VERSION
 WORKDIR /srv
 
 RUN apt-get update \

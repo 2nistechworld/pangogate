@@ -188,6 +188,13 @@ def test_account_without_access_is_refused(client, plextv):
     assert "have access to this server" in page and "Sign out" not in page
 
 
+def test_footer_only_when_signed_in(client, plextv, monkeypatch):
+    monkeypatch.setattr(main, "APP_VERSION", "9.9.9")
+    assert "version 9.9.9" not in client.get("/").text
+    page = sign_in(client, plextv)
+    assert "version 9.9.9" in page and 'href="https://github.com/2nistechworld/pangogate"' in page
+
+
 def test_owner_is_admin(client, plextv):
     plextv.owned = True
     assert "Admin" in sign_in(client, plextv)

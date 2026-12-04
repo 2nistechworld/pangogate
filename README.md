@@ -395,6 +395,10 @@ Pushing a tag `vX.Y.Z` builds and publishes the image `ghcr.io/2nistechworld/pan
 (`linux/amd64` and `linux/arm64`) with the tags `X.Y.Z`, `X.Y` and `latest`. Every push to
 `main` publishes `edge`.
 
+Before tagging, add a `## X.Y.Z - date` section to [CHANGELOG.md](CHANGELOG.md): the tag's
+GitHub release is created from it (the release step fails if the section is missing).
+Dependabot opens weekly pull requests for Python, Docker and GitHub Actions updates.
+
 ## License
 
 [MIT](LICENSE)
