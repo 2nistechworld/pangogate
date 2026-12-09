@@ -10,12 +10,17 @@ ARG APP_VERSION=dev
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data TZ=UTC APP_VERSION=$APP_VERSION
 WORKDIR /srv
 
+# Debian security fixes, even when the base image has not been rebuilt with them yet
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
+# pip and setuptools are only needed to install: remove them (and the libraries they bundle)
 RUN pip install --no-cache-dir -r requirements.txt \
+ && pip uninstall -y pip setuptools wheel \
+ && rm -rf /usr/local/lib/python3*/ensurepip \
  && useradd --system --uid 10001 --home /srv app \
  && mkdir -p /data && chown app /data
 

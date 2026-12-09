@@ -3,6 +3,17 @@
 Each version tag publishes the image `ghcr.io/2nistechworld/pangogate:<version>` and a GitHub
 release with the notes below.
 
+## 1.4.2 - 2026-12-09
+
+Security and maintenance release.
+
+- The image is based on Python 3.15 and installs the latest Debian security fixes at build time
+  (OpenSSL 3.5.10, glibc and zstd fixes).
+- pip and setuptools are removed from the image: they are not needed to run the app, and they
+  carried outdated copies of urllib3 and msgpack with known vulnerabilities.
+- FastAPI 0.166.0 and uvicorn 0.56.0.
+- GitHub Actions updated to their latest major versions.
+
 ## 1.4.1 - 2026-12-04
 
 - Signed-in pages show a footer with a link to the GitHub repository and the app version.
