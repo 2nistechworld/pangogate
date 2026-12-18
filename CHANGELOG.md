@@ -3,6 +3,14 @@
 Each version tag publishes the image `ghcr.io/2nistechworld/pangogate:<version>` and a GitHub
 release with the notes below.
 
+## 1.4.3 - 2026-12-18
+
+Security and maintenance release.
+
+- python-multipart 0.0.36 (fixes CVE-2026-154331 and CVE-2026-154999).
+- FastAPI 0.168.3 and uvicorn 0.58.0.
+- Rebuild image with the latest Debian security fixes (including shadow-utils CVE-2026-150246).
+
 ## 1.4.2 - 2026-12-09
 
 Security and maintenance release.
