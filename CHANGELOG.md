@@ -3,6 +3,14 @@
 Each version tag publishes the image `ghcr.io/2nistechworld/pangogate:<version>` and a GitHub
 release with the notes below.
 
+## 1.4.4 - 2026-12-31
+
+Security and maintenance release.
+
+- Starlette 1.11.2 (fixes route path trailing-newline matching and regex backtracking DoS).
+- python-multipart 0.0.37 (stricter header and boundary parsing).
+- FastAPI 0.170.8.
+
 ## 1.4.3 - 2026-12-18
 
 Security and maintenance release.
